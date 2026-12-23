@@ -17,6 +17,7 @@ import org.springframework.security.access.prepost.PreAuthorize;
 
 import java.util.List;
 
+@PreAuthorize("hasAnyRole('GERENTE','COCINERO','ADMINISTRADOR')")
 @RestController
 @RequiredArgsConstructor
 @RequestMapping("/inventory")

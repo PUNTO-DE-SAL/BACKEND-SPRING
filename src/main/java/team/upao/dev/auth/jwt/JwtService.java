@@ -16,6 +16,7 @@ import javax.crypto.SecretKey;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.UUID;
 import java.util.function.Function;
 
 @Service
@@ -61,8 +62,10 @@ public class JwtService {
                 .header()
                 .add("typ", "JWT")
                 .and()
-                .subject(userPrincipal.getUsername())
                 .claims(claims)
+                // jti: evita que dos tokens emitidos en el mismo segundo sean idénticos
+                .id(UUID.randomUUID().toString())
+                .subject(userPrincipal.getUsername())
                 .issuedAt(now)
                 .expiration(expiryDate)
                 .signWith(getSignInKey())
@@ -119,7 +122,7 @@ public class JwtService {
         return claimsResolver.apply(claims);
     }
 
-    private Date getExpiration(String token) {
+    public Date getExpiration(String token) {
         Claims claims = extractAllClaims(token);
         if (claims == null) return null;
         return claims.getExpiration();

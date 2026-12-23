@@ -1,7 +1,5 @@
 package team.upao.dev.payments.service.impl;
 
-import jakarta.persistence.EntityManager;
-import jakarta.persistence.PersistenceContext;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
@@ -10,10 +8,13 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import team.upao.dev.common.dto.PaginationRequestDto;
 import team.upao.dev.common.dto.PaginationResponseDto;
+import team.upao.dev.common.utils.AfterCommit;
 import team.upao.dev.common.utils.PaginationUtils;
 import team.upao.dev.customers.model.CustomerModel;
 import team.upao.dev.customers.service.CustomerService;
 import team.upao.dev.exceptions.ResourceNotFoundException;
+import team.upao.dev.integrations.culqi.client.CulqiProvider;
+import team.upao.dev.orders.enums.OrderStatus;
 import team.upao.dev.orders.model.OrderModel;
 import team.upao.dev.orders.service.OrderService;
 import team.upao.dev.payments.dto.PaymentRequestDto;
@@ -26,8 +27,11 @@ import team.upao.dev.payments.service.PaymentService;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.time.Instant;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 
 @Slf4j
 @Service
@@ -38,45 +42,184 @@ public class PaymentServiceImpl implements PaymentService {
     private final IPaymentRepository paymentRepository;
     private final PaymentMapper paymentMapper;
 
-    @PersistenceContext
-    private EntityManager em;
+    private final CulqiProvider culqiProvider;
+
+    private static final String PAID = "paid";
+    private static final String PENDING = "pending";
+    private static final String CULQI = "culqi";
+    private static final int WALLET_MIN_CENTS = 600;
+    private static final int WALLET_MAX_CENTS = 50_000;
 
     @Override
     @Transactional
-    public PaymentResponseDto create(PaymentRequestDto paymentRequestDto) {
-        PaymentModel paymentModel = paymentMapper.toModel(paymentRequestDto);
-
-        OrderModel orderModel = orderService.findModelByOrderIdInPayment(paymentRequestDto.getOrderId());
-        CustomerModel customerModel = customerService.findModelByCustomerIdInPayment(paymentRequestDto.getCustomerId());
-        paymentModel.setOrder(orderModel);
-        paymentModel.setCustomer(customerModel);
-
-        Integer incomingAmount = paymentRequestDto.getAmount();
-
-        String provider = paymentRequestDto.getProvider();
-        if (provider != null && provider.equalsIgnoreCase("culqi")) {
-            paymentModel.setAmount(incomingAmount);
-        } else {
-            BigDecimal amountBd = BigDecimal.valueOf(incomingAmount);
-            BigDecimal amountInCentsBd = amountBd.multiply(BigDecimal.valueOf(100));
-            BigDecimal taxCentsBd = amountInCentsBd.multiply(new BigDecimal("0.18"));
-
-            int amountInCents = amountInCentsBd.setScale(0, RoundingMode.HALF_UP).intValueExact();
-            int taxCents = taxCentsBd.setScale(0, RoundingMode.HALF_UP).intValueExact();
-
-            log.info("Payment.create - incomingAmount (soles) = {}, amountInCents = {}, taxCents = {}",
-                    incomingAmount, amountInCents, taxCents);
-
-            paymentModel.setAmount(amountInCents);
+    public PaymentResponseDto create(PaymentRequestDto request) {
+        if (request.getPaymentType() != PaymentType.CASH) {
+            throw new IllegalArgumentException("Los cobros con billetera digital se registran a través de Culqi");
         }
 
-        PaymentModel savedPayment = paymentRepository.save(paymentModel);
-        return paymentMapper.toDto(savedPayment);
+        OrderModel order = orderService.findModelByIdForUpdate(request.getOrderId());
+        PaymentModel payment = payableRecord(order);
+        cancelPendingWalletCharge(payment);
+
+        Instant now = Instant.now();
+        payment.setProvider("system");
+        payment.setExternalId("cash-" + UUID.randomUUID());
+        payment.setAmount(totalInCents(order));
+        payment.setCurrencyCode("PEN");
+        payment.setDescription(describe(request, order));
+        payment.setOrder(order);
+        payment.setCustomer(findCustomer(request.getCustomerId()));
+        payment.setPaymentType(PaymentType.CASH);
+        payment.setState(PAID);
+        payment.setTotalFee(null);
+        payment.setNetAmount(null);
+        payment.setQr("");
+        payment.setUrlPe("");
+        payment.setCreationDate(now);
+        payment.setExpirationDate(now);
+        payment.setUpdatedAt(now);
+        payment.setPaidAt(now);
+        payment.setRawResponse("");
+
+        PaymentModel saved = paymentRepository.save(payment);
+        orderService.markAsPaid(order);
+        return paymentMapper.toDto(saved);
     }
 
+    @Override
+    @Transactional
+    public WalletCharge prepareWalletCharge(UUID orderId) {
+        OrderModel order = orderService.findModelByIdForUpdate(orderId);
+        PaymentModel existing = payableRecord(order);
 
+        int amount = totalInCents(order);
+        if (amount < WALLET_MIN_CENTS || amount > WALLET_MAX_CENTS) {
+            throw new IllegalArgumentException("Las billeteras digitales aceptan montos entre S/ 6.00 y S/ 500.00");
+        }
+
+        boolean reusable = CULQI.equalsIgnoreCase(existing.getProvider())
+                && PENDING.equalsIgnoreCase(existing.getState())
+                && existing.getAmount() == amount
+                && existing.getExpirationDate().isAfter(Instant.now());
+        return new WalletCharge(amount, reusable ? existing.getRawResponse() : null);
+    }
 
     @Override
+    @Transactional
+    public void registerWalletCharge(UUID orderId, PaymentRequestDto culqiOrder) {
+        OrderModel order = orderService.findModelByIdForUpdate(orderId);
+        PaymentModel payment = payableRecord(order);
+        cancelPendingWalletCharge(payment);
+
+        Instant now = Instant.now();
+        payment.setProvider(CULQI);
+        payment.setExternalId(culqiOrder.getExternalId());
+        payment.setAmount(culqiOrder.getAmount());
+        payment.setCurrencyCode(culqiOrder.getCurrencyCode());
+        payment.setDescription(describe(culqiOrder, order));
+        payment.setOrder(order);
+        payment.setCustomer(findCustomer(culqiOrder.getCustomerId()));
+        payment.setPaymentType(PaymentType.MOBILE_WALLET);
+        payment.setState(culqiOrder.getState());
+        payment.setTotalFee(culqiOrder.getTotalFee());
+        payment.setNetAmount(culqiOrder.getNetAmount());
+        payment.setQr(culqiOrder.getQr());
+        payment.setUrlPe(culqiOrder.getUrlPe());
+        payment.setCreationDate(orElse(culqiOrder.getCreationDate(), now));
+        payment.setExpirationDate(orElse(culqiOrder.getExpirationDate(), now));
+        payment.setUpdatedAt(orElse(culqiOrder.getUpdatedAt(), now));
+        payment.setPaidAt(null);
+        payment.setRawResponse(culqiOrder.getRawResponse());
+        paymentRepository.save(payment);
+    }
+
+    @Override
+    @Transactional
+    public Optional<UUID> applyWalletState(PaymentRequestDto culqiOrder) {
+        Optional<UUID> orderId = paymentRepository.findOrderIdByExternalId(culqiOrder.getExternalId());
+        if (orderId.isEmpty()) return Optional.empty();
+
+        OrderModel order = orderService.findModelByIdForUpdate(orderId.get());
+        PaymentModel payment = paymentRepository.findByOrderId(orderId.get()).orElse(null);
+        // Mientras se esperaba el bloqueo, el cobro pudo reemplazarse por otro
+        if (payment == null || !culqiOrder.getExternalId().equals(payment.getExternalId())) {
+            log.error("Culqi informa {} para {}, pero el pedido {} ya usa otro cobro",
+                    culqiOrder.getState(), culqiOrder.getExternalId(), orderId.get());
+            return Optional.empty();
+        }
+        // Las notificaciones pueden llegar repetidas
+        if (PAID.equals(payment.getState())) return orderId;
+
+        boolean paid = PAID.equalsIgnoreCase(culqiOrder.getState());
+        payment.setState(paid ? PAID : culqiOrder.getState());
+        payment.setAmount(orElse(culqiOrder.getAmount(), payment.getAmount()));
+        payment.setTotalFee(orElse(culqiOrder.getTotalFee(), payment.getTotalFee()));
+        payment.setNetAmount(orElse(culqiOrder.getNetAmount(), payment.getNetAmount()));
+        payment.setUpdatedAt(orElse(culqiOrder.getUpdatedAt(), Instant.now()));
+        payment.setRawResponse(orElse(culqiOrder.getRawResponse(), payment.getRawResponse()));
+        if (paid) payment.setPaidAt(orElse(culqiOrder.getPaidAt(), Instant.now()));
+        paymentRepository.save(payment);
+
+        if (paid) {
+            if (order.getOrderStatus() == OrderStatus.CANCELLED || payment.getAmount() < totalInCents(order)) {
+                log.error("Pago {} por {} céntimos registrado, pero el pedido {} está {} con total {}: revisar manualmente",
+                        payment.getExternalId(), payment.getAmount(), order.getId(), order.getOrderStatus(), order.getTotalPrice());
+            } else {
+                orderService.markAsPaid(order);
+            }
+        }
+        return orderId;
+    }
+
+    /** Registro de cobro del pedido: el existente si no llegó a pagarse, o uno nuevo. */
+    private PaymentModel payableRecord(OrderModel order) {
+        if (Boolean.TRUE.equals(order.getPaid())) {
+            throw new IllegalStateException("El pedido ya está pagado");
+        }
+        if (order.getOrderStatus() != OrderStatus.READY && order.getOrderStatus() != OrderStatus.COMPLETED) {
+            throw new IllegalStateException("Solo se pueden cobrar pedidos listos o completados");
+        }
+        PaymentModel payment = paymentRepository.findByOrderId(order.getId()).orElseGet(PaymentModel::new);
+        if (PAID.equalsIgnoreCase(payment.getState())) {
+            throw new IllegalStateException("El pedido ya tiene un pago registrado");
+        }
+        return payment;
+    }
+
+    /** Anula en Culqi el QR que se va a reemplazar, para que no se pague dos veces. */
+    private void cancelPendingWalletCharge(PaymentModel payment) {
+        if (!CULQI.equalsIgnoreCase(payment.getProvider()) || !PENDING.equalsIgnoreCase(payment.getState())) return;
+
+        String externalId = payment.getExternalId();
+        AfterCommit.run(() -> CompletableFuture.runAsync(() -> culqiProvider.deleteOrder(externalId)));
+    }
+
+    private CustomerModel findCustomer(Long customerId) {
+        // Las versiones anteriores del frontend envían 0 cuando no hay cliente
+        return customerId == null || customerId == 0
+                ? null
+                : customerService.findModelByCustomerIdInPayment(customerId);
+    }
+
+    private static int totalInCents(OrderModel order) {
+        return BigDecimal.valueOf(order.getTotalPrice())
+                .movePointRight(2)
+                .setScale(0, RoundingMode.HALF_UP)
+                .intValueExact();
+    }
+
+    private static String describe(PaymentRequestDto request, OrderModel order) {
+        return request.getDescription() == null || request.getDescription().isBlank()
+                ? "Orden " + order.getId()
+                : request.getDescription();
+    }
+
+    private static <T> T orElse(T value, T fallback) {
+        return value != null ? value : fallback;
+    }
+
+    @Override
+    @Transactional(readOnly = true)
     public PaymentResponseDto findById(Long id) {
         PaymentModel paymentModel = paymentRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Payment not found with id: " + id));
@@ -90,14 +233,8 @@ public class PaymentServiceImpl implements PaymentService {
     }
 
     @Override
-    public PaymentModel findModelByOrderIdInPayment(UUID orderId) {
-        return paymentRepository.findByOrderId(orderId)
-                .orElseThrow(() -> new ResourceNotFoundException("Payment not found for orderId: " + orderId));
-    }
-
-    @Override
     @Transactional(readOnly = true)
-    public java.util.Optional<PaymentResponseDto> findByOrderId(UUID orderId) {
+    public Optional<PaymentResponseDto> findByOrderId(UUID orderId) {
         return paymentRepository.findByOrderId(orderId)
                 .map(paymentMapper::toDto);
     }
@@ -136,12 +273,6 @@ public class PaymentServiceImpl implements PaymentService {
         if (dto.getAmount() != null) existing.setAmount(dto.getAmount());
         if (dto.getProvider() != null) existing.setProvider(dto.getProvider());
         return paymentMapper.toDto(paymentRepository.save(existing));
-    }
-
-    @Override
-    @Transactional
-    public PaymentResponseDto update(PaymentModel paymentModel) {
-        return paymentMapper.toDto(paymentRepository.save(paymentModel));
     }
 
     @Override

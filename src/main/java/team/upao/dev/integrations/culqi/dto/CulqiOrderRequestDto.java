@@ -11,9 +11,7 @@ import team.upao.dev.payments.dto.PaymentRequestDto;
 @Data
 @AllArgsConstructor
 public class CulqiOrderRequestDto {
-    @NotNull
-    @Min(600)
-    @Max(50000)
+    /** Lo calcula el servidor a partir del pedido; se ignora el valor recibido */
     private Integer amount;
 
     @NotBlank
@@ -25,8 +23,9 @@ public class CulqiOrderRequestDto {
     @Size(min = 5, max = 80)
     private String description;
 
-    @NotBlank
-    @Size(min = 1, max = 36)
+    /** Id del pedido */
+    @NotNull
+    @org.hibernate.validator.constraints.UUID(message = "orderNumber debe ser el id del pedido")
     private String orderNumber;
 
     @NotBlank

@@ -1,5 +1,7 @@
 package team.upao.dev.employees.service.impl;
 
+import java.util.Optional;
+import team.upao.dev.employees.dto.EmployeeOptionDto;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
@@ -41,6 +43,18 @@ public class EmployeeServiceImpl implements EmployeeService {
     }
 
     @Override
+    public Optional<EmployeeModel> findModelByUserId(Long userId) {
+        return employeeRepository.findFirstByUser_Id(userId);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<EmployeeOptionDto> findOptions() {
+        return employeeRepository.findOptions();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
     public PaginationResponseDto<EmployeeRequestDto> findAll(PaginationRequestDto requestDto) {
         final Pageable pageable = PaginationUtils.getPageable(requestDto);
         final Page<EmployeeModel> entities = this.employeeRepository.findAll(pageable);
@@ -56,6 +70,7 @@ public class EmployeeServiceImpl implements EmployeeService {
     }
 
     @Override
+    @Transactional(readOnly = true)
     public EmployeeRequestDto findById(Long id) {
         EmployeeModel employee = employeeRepository
                 .findById(id)
@@ -80,8 +95,8 @@ public class EmployeeServiceImpl implements EmployeeService {
         employeeModel.setLastname(employee.getLastname());
         employeeModel.setPhone(employee.getPhone());
         employeeModel.setSalary(employee.getSalary());
-        employeeModel.getJob().setId(employee.getJobId());
-        employeeModel.getUser().setId(employee.getUserId());
+        employeeModel.setJob(jobService.findById(employee.getJobId()));
+        employeeModel.setUser(userService.findModelById(employee.getUserId()));
 
         this.employeeRepository.save(employeeModel);
 

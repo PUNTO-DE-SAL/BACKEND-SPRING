@@ -1,12 +1,11 @@
 package team.upao.dev.integrations.culqi.controller;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.validation.annotation.Validated;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -16,13 +15,8 @@ import lombok.RequiredArgsConstructor;
 import team.upao.dev.integrations.culqi.dto.CulqiOrderRequestDto;
 import team.upao.dev.integrations.culqi.service.CulqiService;
 import team.upao.dev.integrations.culqi.webhook.CulqiWebhookHandler;
-import team.upao.dev.integrations.culqi.webhook.CulqiWebhookProcessor;
 
-import java.io.BufferedReader;
-import java.io.IOException;
-import java.net.URLDecoder;
-import java.nio.charset.StandardCharsets;
-import java.util.*;
+import java.util.Map;
 
 @Slf4j
 @RestController
@@ -34,34 +28,42 @@ public class CulqiController {
     private final CulqiService culqiService;
     private final SimpMessagingTemplate messagingTemplate;
     private final CulqiWebhookHandler culqiWebhookHandler;
-    private final CulqiWebhookProcessor culqiWebhookProcessor;
-
-    private final ObjectMapper objectMapper = new ObjectMapper();
 
     @PostMapping("/createOrder")
+    @PreAuthorize("hasAnyRole('CAJERO','GERENTE','ADMINISTRADOR')")
     public ResponseEntity<Object> createOrder(@RequestBody @Valid CulqiOrderRequestDto orderRequest) throws Exception {
         return culqiService.createOrder(orderRequest);
     }
 
     @PostMapping("/confirmOrder/{orderId}")
+    @PreAuthorize("hasAnyRole('CAJERO','GERENTE','ADMINISTRADOR')")
     public ResponseEntity<Object> confirmOrder(@PathVariable String orderId) throws Exception {
         return ResponseEntity.status(HttpStatus.NOT_IMPLEMENTED).body("Implementar confirmOrder en CulqiProvider");
     }
 
+    /**
+     * Ruta pública: el contenido recibido solo se usa para saber qué orden consultar.
+     * El estado que se guarda y se difunde es siempre el que responde Culqi.
+     */
     @PostMapping("/webhook")
     public ResponseEntity<Void> webhook(HttpServletRequest request) {
-        String rawBody = null;
         try {
-            rawBody = culqiWebhookHandler.readRequestBody(request);
-            Object payloadObj = culqiWebhookHandler.parseIncomingPayload(rawBody, request);
+            String rawBody = culqiWebhookHandler.readRequestBody(request);
+            Object payload = culqiWebhookHandler.parseIncomingPayload(rawBody, request);
+            Object data = culqiWebhookHandler.extractDataField(payload, rawBody);
 
-            Object dataObj = culqiWebhookHandler.extractDataField(payloadObj, rawBody);
-            culqiWebhookProcessor.process(dataObj, rawBody);
-            messagingTemplate.convertAndSend("/topic/culqi-order", dataObj);
+            if (!(data instanceof Map<?, ?> order) || !(order.get("id") instanceof String culqiOrderId)) {
+                log.warn("Webhook de Culqi sin id de orden");
+                return ResponseEntity.badRequest().build();
+            }
+
+            culqiService.syncOrder(culqiOrderId)
+                    .ifPresent(verified -> messagingTemplate.convertAndSend("/topic/culqi-order", (Object) verified));
+            return ResponseEntity.ok().build();
         } catch (Exception e) {
-            log.error("Error procesando webhook Culqi, se reenvía cuerpo crudo", e);
-            messagingTemplate.convertAndSend("/topic/culqi-order", Objects.requireNonNullElse(rawBody, ""));
+            // Un código de error hace que Culqi reintente la notificación
+            log.error("Error procesando webhook de Culqi", e);
+            return ResponseEntity.status(HttpStatus.BAD_GATEWAY).build();
         }
-        return ResponseEntity.ok().build();
     }
 }

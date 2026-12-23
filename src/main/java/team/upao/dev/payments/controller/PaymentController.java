@@ -40,11 +40,13 @@ public class PaymentController {
     }
 
     @PutMapping("{id}")
+    @PreAuthorize("hasRole('ADMINISTRADOR')")
     public ResponseEntity<PaymentResponseDto> update(@PathVariable Long id, @RequestBody @Valid PaymentRequestDto paymentRequestDto) {
         return ResponseEntity.ok(paymentService.update(id, paymentRequestDto));
     }
 
     @DeleteMapping("{id}")
+    @PreAuthorize("hasRole('ADMINISTRADOR')")
     public ResponseEntity<String> delete(@PathVariable Long id) {
         return ResponseEntity.ok(paymentService.delete(id));
     }

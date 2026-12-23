@@ -5,6 +5,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
 import org.springframework.security.authentication.AuthenticationProvider;
 import org.springframework.security.config.Customizer;
 import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
@@ -19,7 +20,6 @@ import org.springframework.security.web.authentication.UsernamePasswordAuthentic
 import org.springframework.web.cors.CorsConfiguration;
 import org.springframework.web.cors.CorsConfigurationSource;
 import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
-import team.upao.dev.auth.model.TokenModel;
 import team.upao.dev.auth.repository.ITokenRepository;
 import team.upao.dev.filter.JwtAuthenticationFilter;
 
@@ -34,6 +34,9 @@ public class SecurityConfig {
     private final AuthenticationProvider authProvider;
     private final ITokenRepository tokenRepository;
     private final CustomAccessDeniedHandler customAccessDeniedHandler;
+    private final CustomAuthenticationEntryPoint customAuthenticationEntryPoint;
+
+    private static final String[] PRODUCT_EDITORS = {"COCINERO", "GERENTE", "ADMINISTRADOR"};
 
     @Bean
     public SecurityFilterChain authenticationSecurityFilterChain(HttpSecurity http) throws Exception {
@@ -45,15 +48,25 @@ public class SecurityConfig {
                                 .requestMatchers("/ws/**").permitAll()
                                 .requestMatchers("/auth/check-status").authenticated()
                                 .requestMatchers("/auth/private/**").authenticated()
-                                .requestMatchers("/auth/login", "/auth/register", "/auth/refresh-token").permitAll()
+                                .requestMatchers("/auth/login", "/auth/refresh-token").permitAll()
+                                .requestMatchers("/auth/register").hasRole("ADMINISTRADOR")
                                 .requestMatchers("/swagger-ui/**").permitAll()
                                 .requestMatchers("/docs/swagger-config").permitAll()
                                 .requestMatchers("/docs/**").permitAll()
                                 .requestMatchers("/payments/culqi/webhook").permitAll()
+                                .requestMatchers(HttpMethod.POST, "/products/sync-images")
+                                    .hasAnyRole("GERENTE", "ADMINISTRADOR")
+                                .requestMatchers(HttpMethod.POST, "/products").hasAnyRole(PRODUCT_EDITORS)
+                                .requestMatchers(HttpMethod.PUT, "/products/*").hasAnyRole(PRODUCT_EDITORS)
+                                .requestMatchers(HttpMethod.PATCH, "/products/partial/*").hasAnyRole(PRODUCT_EDITORS)
+                                .requestMatchers(HttpMethod.DELETE, "/products/*").hasAnyRole(PRODUCT_EDITORS)
+                                .requestMatchers(HttpMethod.GET, "/products-types/**").authenticated()
+                                .requestMatchers("/products-types/**").hasAnyRole("GERENTE", "ADMINISTRADOR")
                                 .anyRequest().authenticated()
                 )
                 .exceptionHandling(exception ->
                         exception.accessDeniedHandler(customAccessDeniedHandler)
+                                .authenticationEntryPoint(customAuthenticationEntryPoint)
                 )
                 .sessionManagement(sessionManagement ->
                         sessionManagement
@@ -97,17 +110,11 @@ public class SecurityConfig {
         return source;
     }
 
-    private void logout(final String token) {
-        if (token == null || !token.startsWith("Bearer ")) {
-            throw new IllegalArgumentException("Invalid token");
-        }
+    /** Revoca el access token y el refresh token de esta sesión; las demás siguen activas. */
+    private void logout(final String header) {
+        if (header == null || !header.startsWith("Bearer ")) return;
 
-        final String jwtToken = token.substring(7);
-        final TokenModel existToken = tokenRepository.findByToken(jwtToken)
-                .orElseThrow(() -> new IllegalArgumentException("Token not found"));
-
-        existToken.setExpired(true);
-        existToken.setRevoked(true);
-        tokenRepository.save(existToken);
+        tokenRepository.findByToken(header.substring(7))
+                .ifPresent(token -> tokenRepository.revokeSession(token.getSessionId()));
     }
 }

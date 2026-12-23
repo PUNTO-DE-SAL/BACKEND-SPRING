@@ -78,6 +78,8 @@ public class OrderController {
     }
 
     @PatchMapping("/status")
+    @PreAuthorize("hasAnyRole('CAJERO','GERENTE','ADMINISTRADOR') or " +
+            "(hasAnyRole('MESERO','COCINERO') and !#order.status.name().equals('PAID') and !#order.status.name().equals('CANCELLED'))")
     public ResponseEntity<OrderResponseDto> changeStatus(@RequestBody @Valid ChangeOrderStatusDto order) {
         return ResponseEntity.ok(orderService.changeStatus(order));
     }

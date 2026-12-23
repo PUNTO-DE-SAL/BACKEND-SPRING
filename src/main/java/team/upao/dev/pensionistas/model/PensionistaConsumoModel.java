@@ -1,5 +1,6 @@
 package team.upao.dev.pensionistas.model;
 
+import team.upao.dev.common.utils.BusinessTime;
 import jakarta.persistence.*;
 import lombok.*;
 import org.springframework.data.annotation.CreatedDate;
@@ -37,7 +38,7 @@ public class PensionistaConsumoModel {
 
     @Column(nullable = false)
     @Builder.Default
-    private LocalDate date = LocalDate.now();
+    private LocalDate date = BusinessTime.today();
 
     /** Precio del plan vigente al momento del consumo. */
     @Column(nullable = false)

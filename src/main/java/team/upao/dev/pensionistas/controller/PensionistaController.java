@@ -28,6 +28,7 @@ public class PensionistaController extends BaseController<PensionistaRequestDto,
     }
 
     @GetMapping("/activos")
+    @PreAuthorize("hasAnyRole('MESERO','COCINERO','GERENTE','ADMINISTRADOR')")
     public ResponseEntity<List<PensionistaResponseDto>> findAllActive() {
         return ResponseEntity.ok(pensionistaService.findAllActive());
     }

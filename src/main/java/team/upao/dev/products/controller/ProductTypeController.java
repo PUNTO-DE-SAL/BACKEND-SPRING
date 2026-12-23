@@ -10,7 +10,7 @@ import team.upao.dev.products.dto.ProductTypeRequestDto;
 import team.upao.dev.products.dto.ProductTypeResponseDto;
 import team.upao.dev.products.service.ProductTypeService;
 
-@PreAuthorize("hasAnyRole('GERENTE','ADMINISTRADOR')")
+@PreAuthorize("hasAnyRole('MESERO','CAJERO','COCINERO','GERENTE','ADMINISTRADOR')")
 @RestController
 @RequestMapping("/products-types")
 @RequiredArgsConstructor

@@ -1,5 +1,7 @@
 package team.upao.dev.orders.repository;
 
+import jakarta.persistence.LockModeType;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
@@ -19,7 +21,13 @@ public interface IOrderRepository extends JpaRepository<OrderModel, UUID> {
     Page<OrderModel> findAllByOrderStatusIn(Pageable pageable, List<OrderStatus> orderStatuses);
     Page<OrderModel> findAllByTableIdInAndOrderStatusIn(Pageable pageable, List<Long> tableIds, List<OrderStatus> orderStatuses);
     Optional<List<OrderModel>> findByTableIdIn(List<Long> tableIds);
-    Page<OrderModel> findAllByTableId(Pageable pageable, Long tableId);
+    Page<OrderModel> findAllByTableIdAndOrderStatusNotIn(Pageable pageable, Long tableId, List<OrderStatus> excluded);
+    boolean existsByTableIdAndIdNotAndOrderStatusIn(Long tableId, UUID id, List<OrderStatus> orderStatuses);
+
+    /** Bloquea la fila: evita cobrar, cancelar o editar el mismo pedido en paralelo. */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT o FROM OrderModel o WHERE o.id = :id")
+    Optional<OrderModel> findByIdForUpdate(@Param("id") UUID id);
 
     @Query("SELECT o FROM OrderModel o" +
             " LEFT JOIN PaymentModel p ON o.id = p.order.id " +

@@ -38,7 +38,7 @@ public class VoucherServiceImpl implements VoucherService {
         final List<VoucherResponseDto> dtos = voucherMapper.toDto(entities.getContent());
         return PaginationResponseDto.<VoucherResponseDto>builder()
                 .content(dtos)
-                .page(entities.getNumber())
+                .page(entities.getNumber() + 1)
                 .totalElements(entities.getTotalElements())
                 .totalPages(entities.getTotalPages())
                 .size(entities.getSize())

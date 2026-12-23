@@ -2,6 +2,7 @@ package team.upao.dev.integrations.nubefact.controller;
 
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -10,6 +11,7 @@ import team.upao.dev.integrations.nubefact.dto.NubefactInvoiceRequestDto;
 import team.upao.dev.integrations.nubefact.dto.NubefactReceiptRequestDto;
 import team.upao.dev.integrations.nubefact.service.NubefactService;
 
+@PreAuthorize("hasAnyRole('CAJERO','GERENTE','ADMINISTRADOR')")
 @RestController
 @RequestMapping("nubefact")
 @RequiredArgsConstructor

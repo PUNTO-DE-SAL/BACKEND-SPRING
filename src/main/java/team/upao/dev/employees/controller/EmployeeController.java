@@ -7,8 +7,11 @@ import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 import team.upao.dev.common.dto.PaginationRequestDto;
 import team.upao.dev.common.dto.PaginationResponseDto;
+import team.upao.dev.employees.dto.EmployeeOptionDto;
 import team.upao.dev.employees.dto.EmployeeRequestDto;
 import team.upao.dev.employees.service.EmployeeService;
+
+import java.util.List;
 
 @PreAuthorize("hasAnyRole('GERENTE','ADMINISTRADOR')")
 @RestController
@@ -25,6 +28,12 @@ public class EmployeeController {
     @GetMapping
     public PaginationResponseDto<EmployeeRequestDto> findAll(@ModelAttribute @Valid PaginationRequestDto paginationRequestDto) {
         return employeeService.findAll(paginationRequestDto);
+    }
+
+    @GetMapping("/options")
+    @PreAuthorize("hasAnyRole('CAJERO','GERENTE','ADMINISTRADOR')")
+    public List<EmployeeOptionDto> findOptions() {
+        return employeeService.findOptions();
     }
 
     @GetMapping("/{id}")

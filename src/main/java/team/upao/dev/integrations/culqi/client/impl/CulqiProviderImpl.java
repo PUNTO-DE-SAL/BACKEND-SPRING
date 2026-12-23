@@ -59,7 +59,6 @@ public class CulqiProviderImpl implements CulqiProvider {
         order.put("client_details", clientDetailsMap);
         order.put(("metadata"), orderRequest.getMetadata());
 
-        log.info("CulqiProvider :: createOrderMap => {}", order);
         return order;
     }
 
@@ -72,6 +71,23 @@ public class CulqiProviderImpl implements CulqiProvider {
             response = culqi.order.create(createOrderMap(orderRequest));
         }
         return createResponseEntity(response);
+    }
+
+    @Override
+    public ResponseEntity<Object> getOrder(String culqiOrderId) throws Exception {
+        return createResponseEntity(culqi.order.get(culqiOrderId));
+    }
+
+    @Override
+    public void deleteOrder(String culqiOrderId) {
+        try {
+            ResponseCulqi response = culqi.order.delete(culqiOrderId);
+            if (response.getStatusCode() >= 300) {
+                log.warn("Culqi no anuló la orden {}: status {}", culqiOrderId, response.getStatusCode());
+            }
+        } catch (Exception e) {
+            log.warn("No se pudo anular la orden {} en Culqi", culqiOrderId, e);
+        }
     }
 
     private ResponseEntity<Object> createResponseEntity(ResponseCulqi response) {

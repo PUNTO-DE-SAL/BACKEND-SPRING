@@ -1,5 +1,6 @@
 package team.upao.dev.profile.service.impl;
 
+import team.upao.dev.auth.repository.ITokenRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -24,6 +25,7 @@ public class ProfileServiceImpl implements ProfileService {
     private final IUserRepository userRepository;
     private final IEmployeeRepository employeeRepository;
     private final PasswordEncoder passwordEncoder;
+    private final ITokenRepository tokenRepository;
 
     private UserModel currentUser() {
         String username = SecurityContextHolder.getContext().getAuthentication().getName();
@@ -114,5 +116,8 @@ public class ProfileServiceImpl implements ProfileService {
 
         user.setPassword(passwordEncoder.encode(dto.getNewPassword()));
         userRepository.save(user);
+
+        Object sessionId = SecurityContextHolder.getContext().getAuthentication().getCredentials();
+        tokenRepository.revokeOtherSessions(user.getId(), String.valueOf(sessionId));
     }
 }

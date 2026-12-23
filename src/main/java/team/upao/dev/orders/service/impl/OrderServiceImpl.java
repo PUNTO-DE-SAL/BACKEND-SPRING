@@ -1,19 +1,23 @@
 package team.upao.dev.orders.service.impl;
 
+import team.upao.dev.users.model.UserModel;
+import team.upao.dev.employees.model.EmployeeModel;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.core.Authentication;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
-import java.util.stream.Collectors;
-import java.util.stream.IntStream;
 
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
@@ -24,6 +28,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import team.upao.dev.common.dto.PaginationRequestDto;
 import team.upao.dev.common.dto.PaginationResponseDto;
+import team.upao.dev.common.utils.AfterCommit;
 import team.upao.dev.common.utils.PaginationUtils;
 import team.upao.dev.employees.service.EmployeeService;
 import team.upao.dev.exceptions.ResourceNotFoundException;
@@ -42,7 +47,6 @@ import team.upao.dev.orders.repository.IOrderRepository;
 import team.upao.dev.orders.service.OrderService;
 import team.upao.dev.products.dto.ProductOrderRequestDto;
 import team.upao.dev.products.enums.ProductTypeEnum;
-import team.upao.dev.products.mapper.ProductOrderMapper;
 import team.upao.dev.products.model.ProductModel;
 import team.upao.dev.products.model.ProductOrderModel;
 import team.upao.dev.products.service.ProductService;
@@ -62,7 +66,6 @@ public class OrderServiceImpl implements OrderService {
     private final TableService tableService;
     private final ProductService productService;
     private final EmployeeService employeeService;
-    private final ProductOrderMapper productOrderMapper;
 
     private final ProductInventoryService productInventoryService;
     private final InventoryService inventoryService;
@@ -192,11 +195,10 @@ public class OrderServiceImpl implements OrderService {
                 })
                 .toList();
 
-        List<OrderEmployeeModel> orderEmployeeModel = order
-                .getOrderEmployees()
+        List<OrderEmployeeModel> orderEmployeeModel = findOrderEmployees(order)
                 .stream()
-                .map(orderEmployeeDto -> OrderEmployeeModel.builder()
-                        .employee(employeeService.findModelById(orderEmployeeDto.getEmployeeId()))
+                .map(employee -> OrderEmployeeModel.builder()
+                        .employee(employee)
                         .minutesSpent(0)
                         .build())
                 .toList();
@@ -229,7 +231,7 @@ public class OrderServiceImpl implements OrderService {
         OrderModel saved = orderRepository.save(orderModel);
 
         // Descontar inventario al crear la orden
-        this.deductInventoryForOrder(saved);
+        moveInventory(quantitiesByProduct(saved), Map.of());
 
         // Notificar en tiempo real
         publishOrderEvent("ORDER_CREATED", saved);
@@ -238,15 +240,22 @@ public class OrderServiceImpl implements OrderService {
         return orderMapper.toDto(saved);
     }
 
-    @Transactional
-    public void allServeProductOrders(UUID orderId) {
-        OrderModel order = this.findModelById(orderId);
+    /** Quien atiende es el usuario de la sesión; la lista recibida solo se usa si no es un empleado. */
+    private List<EmployeeModel> findOrderEmployees(OrderRequestDto order) {
+        Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
+        if (authentication != null && authentication.getPrincipal() instanceof UserModel user) {
+            Optional<EmployeeModel> current = employeeService.findModelByUserId(user.getId());
+            if (current.isPresent()) return List.of(current.get());
+        }
+        return order.getOrderEmployees().stream()
+                .map(employee -> employeeService.findModelById(employee.getEmployeeId()))
+                .toList();
+    }
 
+    private void serveAll(OrderModel order) {
         for (ProductOrderModel po : order.getProductOrders()) {
             po.setServedQuantity(po.getQuantity());
         }
-
-        orderRepository.save(order);
     }
 
     @Override
@@ -260,7 +269,7 @@ public class OrderServiceImpl implements OrderService {
             throw new IllegalArgumentException("Quantity cannot be 0");
         }
 
-        OrderModel order = this.findModelById(orderId);
+        OrderModel order = this.findModelByIdForUpdate(orderId);
 
         if (order.getOrderStatus() == OrderStatus.COMPLETED || order.getOrderStatus() == OrderStatus.CANCELLED) {
             throw new IllegalArgumentException("Cannot modify items for a " + order.getOrderStatus() + " order");
@@ -368,10 +377,9 @@ public class OrderServiceImpl implements OrderService {
     @Transactional(readOnly = true)
     public PaginationResponseDto<OrderResponseDto> findAllByTableId(PaginationRequestDto requestDto, Long tableId) {
         final Pageable pageable = PaginationUtils.getPageable(requestDto);
-        final Page<OrderModel> entities = orderRepository.findAllByTableId(pageable, tableId);
-        final List<OrderResponseDto> orderDtos = orderMapper.toDto(entities.getContent()).stream()
-                .filter(order -> !order.getOrderStatus().equals(OrderStatus.COMPLETED) &&
-                        !order.getOrderStatus().equals(OrderStatus.CANCELLED)).toList();
+        final Page<OrderModel> entities = orderRepository.findAllByTableIdAndOrderStatusNotIn(
+                pageable, tableId, List.of(OrderStatus.COMPLETED, OrderStatus.CANCELLED));
+        final List<OrderResponseDto> orderDtos = orderMapper.toDto(entities.getContent());
         return new PaginationResponseDto<>(
                 orderDtos,
                 entities.getTotalPages(),
@@ -420,7 +428,7 @@ public class OrderServiceImpl implements OrderService {
     @Override
     @Transactional
     public OrderResponseDto update(UUID id, OrderRequestDto order) {
-        OrderModel orderModel = this.findModelById(id);
+        OrderModel orderModel = this.findModelByIdForUpdate(id);
 
         // Bloquear modificaciones si el pedido ya está en READY o estados posteriores
         OrderStatus currentStatus = orderModel.getOrderStatus();
@@ -434,77 +442,49 @@ public class OrderServiceImpl implements OrderService {
             );
         }
 
-        // Guardar estado anterior de productos para calcular diferencias de inventario
-        Map<Long, Integer> previousQuantities = new HashMap<>();
-        if (orderModel.getProductOrders() != null) {
-            for (ProductOrderModel po : orderModel.getProductOrders()) {
-                if (po.getProduct() != null && po.getProduct().getId() != null) {
-                    previousQuantities.put(po.getProduct().getId(), 
-                        po.getQuantity() == null ? 0 : po.getQuantity());
-                }
-            }
-        }
+        Map<Long, Integer> previousQuantities = quantitiesByProduct(orderModel);
 
-        List<ProductOrderRequestDto> productOrderDtos = order.getProductOrders();
-        List<ProductOrderModel> incoming = productOrderMapper.toModel(productOrderDtos);
+        // Si un producto viene repetido, se suman sus cantidades
+        Map<Long, Integer> newQuantities = new LinkedHashMap<>();
+        order.getProductOrders().forEach(po -> newQuantities.merge(po.getProductId(), po.getQuantity(), Integer::sum));
 
-        // Calcular nuevas cantidades para validar stock
-        Map<Long, Integer> newQuantities = new HashMap<>();
-        IntStream.range(0, incoming.size()).forEachOrdered(i -> {
-            ProductOrderModel po = incoming.get(i);
-            Long productId = productOrderDtos.get(i).getProductId();
-            ProductModel product = productService.findModelById(productId);
-            po.setProduct(product);
-            if (po.getUnitPrice() == null) po.setUnitPrice(product.getPrice());
-            if (po.getSubtotal() == null && po.getQuantity() != null && po.getUnitPrice() != null) {
-                po.setSubtotal(po.getQuantity() * po.getUnitPrice());
-            }
-            newQuantities.put(productId, po.getQuantity() == null ? 0 : po.getQuantity());
-        });
-
-        // Validar stock solo para incrementos (diferencia positiva)
         validateStockForOrderUpdate(previousQuantities, newQuantities);
 
-        List<ProductOrderModel> existing = Optional.ofNullable(orderModel.getProductOrders()).orElseGet(() -> {
-            List<ProductOrderModel> list = new ArrayList<>();
-            orderModel.setProductOrders(list);
-            return list;
-        });
-
-        Set<Long> incomingIds = incoming.stream()
-                .map(p -> p.getProduct() == null ? null : p.getProduct().getId())
-                .filter(java.util.Objects::nonNull)
-                .collect(Collectors.toSet());
-
+        List<ProductOrderModel> existing = orderModel.getProductOrders();
+        Set<Long> seen = new HashSet<>();
         Iterator<ProductOrderModel> it = existing.iterator();
         while (it.hasNext()) {
-            ProductOrderModel ex = it.next();
-            Long exPid = ex.getProduct() == null ? null : ex.getProduct().getId();
-            if (exPid == null || !incomingIds.contains(exPid)) {
-                it.remove();
-            } else {
-                ProductOrderModel matched = incoming.stream()
-                        .filter(p -> p.getProduct() != null && p.getProduct().getId() != null && p.getProduct().getId().equals(exPid))
-                        .findFirst()
-                        .orElse(null);
-                if (matched != null) {
-                    ex.setQuantity(matched.getQuantity());
-                    ex.setUnitPrice(matched.getUnitPrice());
-                    ex.setSubtotal(matched.getSubtotal());
-                    ex.setOrder(orderModel);
-                }
+            ProductOrderModel line = it.next();
+            Long productId = line.getProduct().getId();
+            // Un pedido antiguo puede tener el producto en varias líneas: se consolida en la primera
+            boolean keep = seen.add(productId) && newQuantities.containsKey(productId);
+            int newQuantity = keep ? newQuantities.get(productId) : 0;
+            int served = line.getServedQuantity() == null ? 0 : line.getServedQuantity();
+            if (newQuantity < served) {
+                throw new IllegalArgumentException(String.format(
+                        "%s: ya se sirvieron %d unidades, no se puede reducir a %d",
+                        line.getProduct().getName(), served, newQuantity));
             }
+            if (!keep) {
+                it.remove();
+                continue;
+            }
+            // Conserva el precio al que se pidió originalmente
+            line.setQuantity(newQuantity);
+            line.setSubtotal(newQuantity * line.getUnitPrice());
         }
 
-        for (ProductOrderModel inc : incoming) {
-            Long pid = inc.getProduct() == null ? null : inc.getProduct().getId();
-            boolean exists = existing.stream()
-                    .anyMatch(e -> e.getProduct() != null && e.getProduct().getId() != null && e.getProduct().getId().equals(pid));
-            if (!exists) {
-                inc.setOrder(orderModel);
-                existing.add(inc);
-            }
-        }
+        newQuantities.forEach((productId, quantity) -> {
+            if (seen.contains(productId)) return;
+            ProductModel product = productService.findModelById(productId);
+            existing.add(ProductOrderModel.builder()
+                    .order(orderModel)
+                    .product(product)
+                    .quantity(quantity)
+                    .unitPrice(product.getPrice())
+                    .subtotal(quantity * product.getPrice())
+                    .build());
+        });
 
         int totalItems = existing.stream()
                 .mapToInt(p -> p.getQuantity() == null ? 0 : p.getQuantity())
@@ -514,18 +494,12 @@ public class OrderServiceImpl implements OrderService {
         double totalPrice = this.calculateOrderPrice(existing);
         orderModel.setTotalPrice(totalPrice);
 
-        // Mantener el estado actual si no se envía uno nuevo
-        if (order.getOrderStatus() != null) {
-            orderModel.setOrderStatus(order.getOrderStatus());
-        }
-        // Si es null, mantiene el estado actual (no lo cambiamos)
-        
-        orderModel.setComment(order.getComment());
+        orderModel.setComment(order.getComment() == null ? "" : order.getComment());
 
         OrderModel saved = orderRepository.save(orderModel);
 
         // Ajustar inventario según las diferencias
-        adjustInventoryForOrderUpdate(previousQuantities, newQuantities);
+        moveInventory(newQuantities, previousQuantities);
 
         // Notificar en tiempo real
         publishOrderEvent("ORDER_UPDATED", saved);
@@ -577,169 +551,137 @@ public class OrderServiceImpl implements OrderService {
         log.info("Validación de stock para actualización completada");
     }
 
+    private static Map<Long, Integer> quantitiesByProduct(OrderModel order) {
+        Map<Long, Integer> quantities = new HashMap<>();
+        for (ProductOrderModel line : order.getProductOrders()) {
+            quantities.merge(line.getProduct().getId(), line.getQuantity(), Integer::sum);
+        }
+        return quantities;
+    }
+
+    private record StockMovement(ProductInventoryResponseDto ingredient, int units) {}
+
     /**
-     * Ajusta el inventario según los cambios en la orden.
-     * - Restaura stock para productos eliminados o con cantidad reducida
-     * - Deduce stock para productos nuevos o con cantidad aumentada
+     * Lleva el inventario de {@code previous} a {@code current} (unidades por producto):
+     * descuenta lo que aumenta y devuelve lo que disminuye.
      */
-    private void adjustInventoryForOrderUpdate(Map<Long, Integer> previousQuantities, 
-                                                Map<Long, Integer> newQuantities) {
-        log.info("Ajustando inventario para actualización de orden");
-        
-        // Procesar todos los productos (anteriores y nuevos)
-        Set<Long> allProductIds = new java.util.HashSet<>();
-        allProductIds.addAll(previousQuantities.keySet());
-        allProductIds.addAll(newQuantities.keySet());
-        
-        for (Long productId : allProductIds) {
-            int prevQty = previousQuantities.getOrDefault(productId, 0);
-            int newQty = newQuantities.getOrDefault(productId, 0);
-            int difference = newQty - prevQty;
-            
-            if (difference == 0) {
-                continue; // Sin cambios
-            }
-            
-            List<ProductInventoryResponseDto> recipe = productInventoryService.getRecipeByProductId(productId);
-            
-            if (recipe.isEmpty()) {
-                log.debug("Producto {} no tiene receta (puede ser bebida/descartable con inventario directo)", productId);
-                continue;
-            }
-            
-            for (ProductInventoryResponseDto ingredient : recipe) {
-                BigDecimal quantityPerUnit = ingredient.getQuantity();
-                BigDecimal totalChange = quantityPerUnit.multiply(BigDecimal.valueOf(Math.abs(difference)));
-                
-                if (difference > 0) {
-                    // Incremento: descontar del inventario
-                    log.info("Descontando {} {} de {} (incremento de {} unidades de producto)", 
-                        totalChange, ingredient.getUnitOfMeasure(), 
-                        ingredient.getInventoryName(), difference);
-                    
-                    inventoryService.deductStock(
-                        ingredient.getInventoryId(),
-                        totalChange,
-                        ingredient.getUnitOfMeasure()
-                    );
-                } else {
-                    // Decremento: restaurar al inventario
-                    log.info("Restaurando {} {} de {} (reducción de {} unidades de producto)", 
-                        totalChange, ingredient.getUnitOfMeasure(), 
-                        ingredient.getInventoryName(), Math.abs(difference));
-                    
-                    inventoryService.restoreStock(
-                        ingredient.getInventoryId(),
-                        totalChange,
-                        ingredient.getUnitOfMeasure()
-                    );
-                }
+    private void moveInventory(Map<Long, Integer> current, Map<Long, Integer> previous) {
+        Set<Long> productIds = new HashSet<>(current.keySet());
+        productIds.addAll(previous.keySet());
+
+        List<StockMovement> movements = new ArrayList<>();
+        for (Long productId : productIds) {
+            int difference = current.getOrDefault(productId, 0) - previous.getOrDefault(productId, 0);
+            if (difference == 0) continue;
+            productInventoryService.getRecipeByProductId(productId)
+                    .forEach(ingredient -> movements.add(new StockMovement(ingredient, difference)));
+        }
+
+        // Mismo orden en todos los pedidos para no provocar interbloqueos entre ellos
+        movements.sort(Comparator.comparing(movement -> movement.ingredient().getInventoryId()));
+
+        for (StockMovement movement : movements) {
+            ProductInventoryResponseDto ingredient = movement.ingredient();
+            BigDecimal quantity = ingredient.getQuantity().multiply(BigDecimal.valueOf(Math.abs(movement.units())));
+            if (movement.units() > 0) {
+                inventoryService.deductStock(ingredient.getInventoryId(), quantity, ingredient.getUnitOfMeasure());
+            } else {
+                inventoryService.restoreStock(ingredient.getInventoryId(), quantity, ingredient.getUnitOfMeasure());
             }
         }
-        
-        log.info("Ajuste de inventario completado");
     }
+
+    private static final List<OrderStatus> IN_PROGRESS =
+            List.of(OrderStatus.PENDING, OrderStatus.PREPARING, OrderStatus.READY);
 
     @Override
     @Transactional
     public OrderResponseDto changeStatus(ChangeOrderStatusDto changeOrderStatusDto) {
-        OrderModel order = this.findModelById(changeOrderStatusDto.getOrderId());
+        OrderModel order = this.findModelByIdForUpdate(changeOrderStatusDto.getOrderId());
+        OrderStatus current = order.getOrderStatus();
+        OrderStatus next = changeOrderStatusDto.getStatus();
 
-        OrderStatus newStatus = changeOrderStatusDto.getStatus();
+        if (current == next) return orderMapper.toDto(order);
+        validateTransition(order, next);
 
-        if (newStatus.equals(OrderStatus.READY)) {
-            this.allServeProductOrders(order.getId());
-        } else if (newStatus.equals(OrderStatus.PAID)) {
-            order.setPaid(true);
-            order.setPaidAt(Instant.now());
-            tableService.changeStatus(order.getTable().getId(), TableStatus.AVAILABLE);
-        } else if (newStatus.equals(OrderStatus.COMPLETED)) {
-            tableService.changeStatus(order.getTable().getId(), TableStatus.AVAILABLE);
+        if (next == OrderStatus.PAID) {
+            markAsPaid(order);
+            return orderMapper.toDto(order);
         }
 
-        order.setOrderStatus(newStatus);
+        if (next == OrderStatus.READY) {
+            serveAll(order);
+        } else if (next == OrderStatus.CANCELLED) {
+            moveInventory(Map.of(), quantitiesByProduct(order));
+        }
+
+        order.setOrderStatus(next);
         OrderModel saved = orderRepository.save(order);
 
-        // Notificar en tiempo real
         publishOrderEvent("ORDER_STATUS_CHANGED", saved);
-        if (newStatus.equals(OrderStatus.PAID) || newStatus.equals(OrderStatus.COMPLETED)) {
-            publishTableEvent("TABLE_STATUS_CHANGED", saved.getTable().getId(), TableStatus.AVAILABLE.name());
-        }
+        if (!IN_PROGRESS.contains(next)) releaseTable(saved);
 
         return orderMapper.toDto(saved);
+    }
+
+    private static void validateTransition(OrderModel order, OrderStatus next) {
+        OrderStatus current = order.getOrderStatus();
+        boolean paid = Boolean.TRUE.equals(order.getPaid());
+        boolean allowed = switch (current) {
+            case PENDING, PREPARING, READY -> !paid || next == OrderStatus.COMPLETED;
+            // Un pedido entregado todavía puede cobrarse
+            case COMPLETED -> next == OrderStatus.PAID && !paid;
+            case PAID -> next == OrderStatus.COMPLETED;
+            case CANCELLED -> false;
+        };
+        if (!allowed) {
+            throw new IllegalStateException("No se puede cambiar un pedido de " + current + " a " + next);
+        }
+    }
+
+    @Override
+    @Transactional
+    public void markAsPaid(OrderModel order) {
+        if (Boolean.TRUE.equals(order.getPaid())) return;
+
+        order.setPaid(true);
+        order.setPaidAt(Instant.now());
+        order.setOrderStatus(OrderStatus.PAID);
+        OrderModel saved = orderRepository.save(order);
+
+        publishOrderEvent("ORDER_STATUS_CHANGED", saved);
+        releaseTable(saved);
+    }
+
+    /** Libera la mesa salvo que ya la ocupe otro pedido en curso. */
+    private void releaseTable(OrderModel order) {
+        Long tableId = order.getTable().getId();
+        if (orderRepository.existsByTableIdAndIdNotAndOrderStatusIn(tableId, order.getId(), IN_PROGRESS)) return;
+
+        tableService.changeStatus(tableId, TableStatus.AVAILABLE);
+        publishTableEvent("TABLE_STATUS_CHANGED", tableId, TableStatus.AVAILABLE.name());
+    }
+
+    @Override
+    @Transactional
+    public OrderModel findModelByIdForUpdate(UUID id) {
+        return orderRepository.findByIdForUpdate(id)
+                .orElseThrow(() -> new ResourceNotFoundException("Order not found with id: " + id));
     }
 
     @Override
     @Transactional
     public String delete(UUID id) {
-        this.findModelById(id);
-        orderRepository.deleteById(id);
-        return "Deleted order with id: " + id;
-    }
-
-    @Transactional
-    @Override
-    public void deductInventoryForOrder(OrderModel order) {
-        log.info("Iniciando deducción de inventario para orden ID: {}", order.getId());
-    
-     try{
-            // Validar stock antes de procesar
-            for (ProductOrderModel productOrder : order.getProductOrders()) {
-                Long productId = productOrder.getProduct().getId();
-                Integer quantity = productOrder.getQuantity();
-                
-                // Verificar si el producto puede venderse (tiene suficiente stock de ingredientes)
-                if (!productInventoryService.canSellProduct(productId, java.math.BigDecimal.valueOf(quantity))) {
-                    log.error("Stock insuficiente para producto ID: {}", productId);
-                    throw new IllegalArgumentException(
-                        String.format("Stock insuficiente de ingredientes para el producto: %s", 
-                            productOrder.getProduct().getName())
-                    );
-                }
-            }
-            
-            // Si todo está ok, descontar
-            for (ProductOrderModel productOrder : order.getProductOrders()) {
-                Long productId = productOrder.getProduct().getId();
-                Integer quantityOrdered = productOrder.getQuantity();
-                
-                // Obtener receta del producto
-                List<ProductInventoryResponseDto> recipe = productInventoryService.getRecipeByProductId(productId);
-                // LOG IMPORTANTE: imprimir la receta completa
-                log.info(
-                    "Receta para producto {} ({}): {} ingrediente(s)",
-                    productId,
-                    productOrder.getProduct().getName(),
-                    recipe.size()
-                );
-
-
-                // Descontar cada ingrediente
-                for (ProductInventoryResponseDto ingredient : recipe) {
-                    // Calcular cantidad a deducir
-                    java.math.BigDecimal quantityToDeduct = ingredient.getQuantity()
-                        .multiply(java.math.BigDecimal.valueOf(quantityOrdered));
-                    
-                    log.info("Deducido {} {} de {} para la orden {}", 
-                        quantityToDeduct, ingredient.getUnitOfMeasure(), 
-                        ingredient.getInventoryName(), order.getId());
-                    
-                    inventoryService.deductStock(
-                        ingredient.getInventoryId(),
-                        quantityToDeduct,
-                        ingredient.getUnitOfMeasure()
-                    );
-                }
-            }
-            log.info("Deducción completada exitosamente para orden: {}", order.getId());
-            
-        } catch (IllegalArgumentException e) {
-            log.error("Error en deducción de inventario: {}", e.getMessage());
-            throw e;
-        } catch (Exception e) {
-            log.error("Error inesperado en deducción: {}", e.getMessage());
-            throw new RuntimeException("Error al procesar deducción de inventario", e);
+        OrderModel order = this.findModelByIdForUpdate(id);
+        if (Boolean.TRUE.equals(order.getPaid())) {
+            throw new IllegalStateException("No se puede eliminar un pedido pagado");
         }
+        if (IN_PROGRESS.contains(order.getOrderStatus())) {
+            moveInventory(Map.of(), quantitiesByProduct(order));
+            releaseTable(order);
+        }
+        orderRepository.delete(order);
+        return "Deleted order with id: " + id;
     }
 
     // ── WebSocket helpers ─────────────────────────────────────────
@@ -752,7 +694,8 @@ public class OrderServiceImpl implements OrderService {
                     .tableId(order.getTable() != null ? order.getTable().getId().intValue() : null)
                     .orderStatus(order.getOrderStatus() != null ? order.getOrderStatus().name() : null)
                     .build();
-            messagingTemplate.convertAndSend("/topic/orders", event);
+            // Tras el commit: quien reciba el aviso ya puede leer los datos nuevos
+            AfterCommit.run(() -> messagingTemplate.convertAndSend("/topic/orders", event));
             log.debug("WS published {} for order {}", type, event.getOrderId());
         } catch (Exception e) {
             log.warn("No se pudo publicar evento WS {}: {}", type, e.getMessage());
@@ -766,7 +709,8 @@ public class OrderServiceImpl implements OrderService {
                     .tableId(tableId)
                     .tableStatus(status)
                     .build();
-            messagingTemplate.convertAndSend("/topic/tables", event);
+            // Tras el commit: quien reciba el aviso ya puede leer los datos nuevos
+            AfterCommit.run(() -> messagingTemplate.convertAndSend("/topic/tables", event));
             log.debug("WS published {} for table {}", type, tableId);
         } catch (Exception e) {
             log.warn("No se pudo publicar evento WS {}: {}", type, e.getMessage());

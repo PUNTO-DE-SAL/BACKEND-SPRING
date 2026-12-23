@@ -1,7 +1,5 @@
 package team.upao.dev.orders.service;
 
-import org.springframework.lang.NonNull;
-import org.springframework.transaction.annotation.Transactional;
 import team.upao.dev.common.dto.PaginationRequestDto;
 import team.upao.dev.common.dto.PaginationResponseDto;
 import team.upao.dev.orders.dto.ChangeOrderStatusDto;
@@ -36,6 +34,9 @@ public interface OrderService {
     // Delete
     String delete(UUID id);
 
-    @Transactional
-    void deductInventoryForOrder(OrderModel order);
+    /** Pedido bloqueado hasta el fin de la transacción en curso. */
+    OrderModel findModelByIdForUpdate(UUID id);
+
+    /** Marca como pagado un pedido cuyo pago ya fue registrado y libera la mesa. */
+    void markAsPaid(OrderModel order);
 }

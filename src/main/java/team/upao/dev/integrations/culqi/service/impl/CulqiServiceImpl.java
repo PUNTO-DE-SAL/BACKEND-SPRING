@@ -5,7 +5,6 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;
-import org.springframework.http.HttpStatusCode;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Service;
 import team.upao.dev.integrations.culqi.client.CulqiProvider;
@@ -13,10 +12,12 @@ import team.upao.dev.integrations.culqi.dto.CulqiOrderRequestDto;
 import team.upao.dev.integrations.culqi.service.CulqiService;
 import team.upao.dev.payments.dto.PaymentRequestDto;
 import team.upao.dev.payments.mapper.PaymentMapper;
+import team.upao.dev.payments.repository.IPaymentRepository;
 import team.upao.dev.payments.service.PaymentService;
 
-import java.util.HashMap;
 import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
 
 @Slf4j
 @Service
@@ -26,49 +27,98 @@ public class CulqiServiceImpl implements CulqiService {
     private final ObjectMapper objectMapper;
     private final PaymentService paymentService;
     private final PaymentMapper paymentMapper;
+    private final IPaymentRepository paymentRepository;
 
     @Override
-    public ResponseEntity<Object> createOrder(CulqiOrderRequestDto orderRequest) {
-        try {
-            ResponseEntity<Object> providerResponse = culqiProvider.createOrder(orderRequest);
-            HttpStatusCode status = providerResponse.getStatusCode();
-            Object rawBody = providerResponse.getBody();
-            Object body = parseBody(rawBody);
+    public ResponseEntity<Object> createOrder(CulqiOrderRequestDto request) {
+        UUID orderId = UUID.fromString(request.getOrderNumber());
+        PaymentService.WalletCharge charge = paymentService.prepareWalletCharge(orderId);
+        if (charge.activeOrder() != null) {
+            return ResponseEntity.ok(forClient(parse(charge.activeOrder()), orderId));
+        }
 
-            if (status.is2xxSuccessful()) {
-                log.info("Orden creada correctamente => status: {}, body: {}", status.value(), body);
-                PaymentRequestDto paymentRequest = paymentMapper.toPaymentRequestDto(body, rawBody);
-                if (paymentRequest == null) throw new IllegalStateException("No se pudo mapear la respuesta de Culqi a PaymentRequestDto");
-                paymentService.create(paymentRequest);
-                return new ResponseEntity<>(body, status);
-            } else {
-                Map<String, Object> errorPayload = new HashMap<>();
-                errorPayload.put("status", status.value());
-                errorPayload.put("error", body != null ? body : rawBody);
-                log.warn("Error al crear orden en Culqi => {}", errorPayload);
-                return new ResponseEntity<>(errorPayload, status);
+        request.setAmount(charge.amountInCents());
+        request.setOrderNumber(culqiOrderNumber(orderId));
+
+        Map<String, Object> culqiOrder;
+        Object rawBody;
+        try {
+            ResponseEntity<Object> response = culqiProvider.createOrder(request);
+            rawBody = response.getBody();
+            if (!response.getStatusCode().is2xxSuccessful()) {
+                log.warn("Culqi rechazó la orden del pedido {}: {} {}", orderId, response.getStatusCode(), rawBody);
+                return gatewayError(rejectionMessage(rawBody));
             }
+            culqiOrder = parse(rawBody);
         } catch (Exception e) {
             log.error("Error al comunicarse con Culqi", e);
-            Map<String, Object> gatewayError = new HashMap<>();
-            gatewayError.put("message", "Error de comunicación con el proveedor de pagos: " + e);
-            gatewayError.put("detail", e.getMessage());
-            return new ResponseEntity<>(gatewayError, HttpStatus.BAD_GATEWAY);
+            return gatewayError("No se pudo comunicar con el proveedor de pagos");
+        }
+
+        PaymentRequestDto payment = paymentMapper.toPaymentRequestDto(culqiOrder, rawBody);
+        try {
+            paymentService.registerWalletCharge(orderId, payment);
+        } catch (RuntimeException e) {
+            // Sin registro local el pago no se podría conciliar: se anula el QR
+            culqiProvider.deleteOrder(payment.getExternalId());
+            throw e;
+        }
+        return ResponseEntity.status(HttpStatus.CREATED).body(forClient(culqiOrder, orderId));
+    }
+
+    @Override
+    public Optional<Map<String, Object>> syncOrder(String culqiOrderId) throws Exception {
+        // Solo se consulta a Culqi por órdenes que creó este sistema
+        if (paymentRepository.findOrderIdByExternalId(culqiOrderId).isEmpty()) {
+            log.error("Notificación de Culqi sin cobro asociado: {}", culqiOrderId);
+            return Optional.empty();
+        }
+
+        ResponseEntity<Object> response = culqiProvider.getOrder(culqiOrderId);
+        if (!response.getStatusCode().is2xxSuccessful()) {
+            throw new IllegalStateException("Culqi respondió " + response.getStatusCode() + " al consultar " + culqiOrderId);
+        }
+
+        Map<String, Object> culqiOrder = parse(response.getBody());
+        PaymentRequestDto payment = paymentMapper.toPaymentRequestDto(culqiOrder, response.getBody());
+        if (!culqiOrderId.equals(payment.getExternalId())) {
+            throw new IllegalStateException("Culqi devolvió una orden distinta a " + culqiOrderId);
+        }
+
+        return paymentService.applyWalletState(payment).map(orderId -> forClient(culqiOrder, orderId));
+    }
+
+    /** Culqi exige un número único de hasta 36 caracteres y un pedido puede necesitar varios QR. */
+    private static String culqiOrderNumber(UUID orderId) {
+        return orderId.toString().replace("-", "") + UUID.randomUUID().toString().substring(0, 4);
+    }
+
+    /** El frontend identifica la orden por el id del pedido, no por el número enviado a Culqi. */
+    private static Map<String, Object> forClient(Map<String, Object> culqiOrder, UUID orderId) {
+        culqiOrder.put("order_number", orderId.toString());
+        return culqiOrder;
+    }
+
+    private Map<String, Object> parse(Object body) {
+        try {
+            return objectMapper.readValue(String.valueOf(body), new TypeReference<>() {});
+        } catch (Exception e) {
+            throw new IllegalStateException("Respuesta de Culqi no reconocida", e);
         }
     }
 
-    private Object parseBody(Object rawBody) {
-        if (rawBody == null) return null;
-        if (rawBody instanceof String) {
-            String bodyStr = ((String) rawBody).trim();
-            if (bodyStr.isEmpty()) return bodyStr;
-            try {
-                return objectMapper.readValue(bodyStr, new TypeReference<Map<String, Object>>() {});
-            } catch (Exception ex) {
-                log.error("No se pudo parsear body como JSON, se devuelve String crudo", ex);
-                return bodyStr;
-            }
+    private String rejectionMessage(Object rawBody) {
+        try {
+            Map<String, Object> error = parse(rawBody);
+            Object message = error.getOrDefault("user_message", error.get("merchant_message"));
+            if (message != null) return "Culqi: " + message;
+        } catch (IllegalStateException e) {
+            log.debug("El error de Culqi no es JSON", e);
         }
-        return rawBody;
+        return "El proveedor de pagos rechazó la operación";
+    }
+
+    private static ResponseEntity<Object> gatewayError(String message) {
+        return ResponseEntity.status(HttpStatus.BAD_GATEWAY).body(Map.of("message", message));
     }
 }
