@@ -1,7 +1,7 @@
 package team.upao.dev.integration;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -67,7 +67,7 @@ class SalesFlowTest extends PostgresTest {
         db.update("UPDATE product SET price = CASE id WHEN 1 THEN 5 WHEN 4 THEN 3 ELSE 10 END WHERE id IN (1, 4, 6)");
         db.update("UPDATE \"user\" SET password = ?, is_active = true WHERE username = 'admin'", encoder.encode(PASSWORD));
 
-        admin = login("admin").at("/tokens/accessToken").asText();
+        admin = login("admin").at("/tokens/accessToken").asString();
         cajero = staff("CAJERO");
         mesero = staff("MESERO");
     }
@@ -93,23 +93,23 @@ class SalesFlowTest extends PostgresTest {
         JsonNode first = login("test_cajero").get("tokens");
         JsonNode second = login("test_cajero").get("tokens");
 
-        String renewed = refresh(first).body().get("accessToken").asText();
+        String renewed = refresh(first).body().get("accessToken").asString();
         assertEquals(200, call("GET", "/payments", null, renewed).status());
 
         call("POST", "/auth/logout", null, renewed);
         assertEquals(401, call("GET", "/payments", null, renewed).status());
         assertEquals(401, refresh(first).status());
 
-        assertEquals(200, call("GET", "/payments", null, second.get("accessToken").asText()).status());
+        assertEquals(200, call("GET", "/payments", null, second.get("accessToken").asString()).status());
         assertEquals(200, refresh(second).status());
     }
 
     @Test
     void refreshTokenCannotBeUsedAsAccessTokenNorTheOppositeWay() throws Exception {
         JsonNode tokens = login("test_cajero").get("tokens");
-        assertEquals(401, call("GET", "/payments", null, tokens.get("refreshToken").asText()).status());
+        assertEquals(401, call("GET", "/payments", null, tokens.get("refreshToken").asString()).status());
         assertEquals(401, call("POST", "/auth/refresh-token",
-                "{\"refreshToken\":\"" + tokens.get("accessToken").asText() + "\"}", null).status());
+                "{\"refreshToken\":\"" + tokens.get("accessToken").asString() + "\"}", null).status());
     }
 
     @Test
@@ -117,7 +117,7 @@ class SalesFlowTest extends PostgresTest {
         JsonNode tokens = login("test_cajero").get("tokens");
         db.update("UPDATE \"user\" SET is_active = false WHERE username = 'test_cajero'");
 
-        assertEquals(401, call("GET", "/payments", null, tokens.get("accessToken").asText()).status());
+        assertEquals(401, call("GET", "/payments", null, tokens.get("accessToken").asString()).status());
         assertEquals(401, refresh(tokens).status());
         assertEquals(400, call("POST", "/auth/login", credentials("test_cajero"), null).status());
     }
@@ -159,7 +159,7 @@ class SalesFlowTest extends PostgresTest {
 
         assertEquals(200, updated.status(), updated.text());
         assertEquals(33.0, updated.body().get("totalPrice").asDouble());
-        assertEquals("PENDING", updated.body().get("orderStatus").asText());
+        assertEquals("PENDING", updated.body().get("orderStatus").asString());
         assertEquals(2, updated.body().get("productOrders").size());
     }
 
@@ -233,7 +233,7 @@ class SalesFlowTest extends PostgresTest {
         Response paid = payCash(id);
         assertEquals(201, paid.status(), paid.text());
         assertEquals(1050, paid.body().get("amount").asInt());
-        assertEquals("paid", paid.body().get("state").asText());
+        assertEquals("paid", paid.body().get("state").asString());
         assertTrue(paid.body().get("customer").isNull());
         assertEquals("PAID", orderStatus(id));
         assertEquals("AVAILABLE", tableStatus(2));
@@ -255,8 +255,8 @@ class SalesFlowTest extends PostgresTest {
 
         Response created = createQr(id);
         assertEquals(201, created.status(), created.text());
-        assertEquals(id, created.body().get("order_number").asText());
-        assertEquals("ord_1", createQr(id).body().get("id").asText());
+        assertEquals(id, created.body().get("order_number").asString());
+        assertEquals("ord_1", createQr(id).body().get("id").asString());
         verify(culqiProvider, times(1)).createOrder(any());
 
         // Notificación falsa: dice "paid", pero Culqi responde que sigue pendiente
@@ -358,7 +358,7 @@ class SalesFlowTest extends PostgresTest {
     @Test
     void orderIsAssignedToTheLoggedInEmployee() throws Exception {
         JsonNode order = call("POST", "/orders/create", order(1, item(SEGUNDO, 1)), mesero).body();
-        assertEquals("MESERO", order.at("/orderEmployees/0/employeeLastname").asText());
+        assertEquals("MESERO", order.at("/orderEmployees/0/employeeLastname").asString());
     }
 
     // ── Tiempo real ──────────────────────────────────────────────────
@@ -402,7 +402,7 @@ class SalesFlowTest extends PostgresTest {
     }
 
     private Response refresh(JsonNode tokens) throws Exception {
-        return call("POST", "/auth/refresh-token", "{\"refreshToken\":\"" + tokens.get("refreshToken").asText() + "\"}", null);
+        return call("POST", "/auth/refresh-token", "{\"refreshToken\":\"" + tokens.get("refreshToken").asString() + "\"}", null);
     }
 
     private String staff(String role) throws Exception {
@@ -412,7 +412,7 @@ class SalesFlowTest extends PostgresTest {
             assertTrue(created.status() < 300, created.text());
         }
         db.update("UPDATE \"user\" SET is_active = true, password = ? WHERE username = ?", encoder.encode(PASSWORD), username);
-        return login(username).at("/tokens/accessToken").asText();
+        return login(username).at("/tokens/accessToken").asString();
     }
 
     private static String credentials(String username) {
@@ -435,7 +435,7 @@ class SalesFlowTest extends PostgresTest {
     private String createOrder(int table, String... items) throws Exception {
         Response response = call("POST", "/orders/create", order(table, items), mesero);
         assertTrue(response.status() < 300, response.text());
-        return response.body().get("id").asText();
+        return response.body().get("id").asString();
     }
 
     private Response update(String id, String... items) throws Exception {

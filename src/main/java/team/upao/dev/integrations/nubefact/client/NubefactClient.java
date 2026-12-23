@@ -4,28 +4,25 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.*;
 import org.springframework.stereotype.Component;
+import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientResponseException;
-import org.springframework.web.client.RestTemplate;
 import team.upao.dev.integrations.nubefact.dto.NubefactInvoiceRequestDto;
 import team.upao.dev.integrations.nubefact.dto.NubefactReceiptRequestDto;
 
+import java.net.URI;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 @Slf4j
 @Component
 public class NubefactClient {
-    private final RestTemplate restTemplate;
+    private final RestClient restClient = RestClient.create();
 
     @Value("${nubefact.api.url}")
     private String apiUrl;
 
     @Value("${nubefact.api.token}")
     private String apiToken;
-
-    public NubefactClient(RestTemplate restTemplate) {
-        this.restTemplate = restTemplate;
-    }
 
     public ResponseEntity<String> sendInvoice(NubefactInvoiceRequestDto invoiceRequest) {
         return sendToNubefact(invoiceRequest);
@@ -48,13 +45,15 @@ public class NubefactClient {
     }
 
     private ResponseEntity<String> sendToNubefact(Object request) {
-        HttpHeaders headers = new HttpHeaders();
-        headers.setContentType(MediaType.APPLICATION_JSON);
-        headers.set(HttpHeaders.AUTHORIZATION, "Token token=\"" + apiToken + "\"");
-        HttpEntity<Object> entity = new HttpEntity<>(request, headers);
         ResponseEntity<String> response;
         try {
-            response = restTemplate.exchange(apiUrl, HttpMethod.POST, entity, String.class);
+            response = restClient.post()
+                    .uri(URI.create(apiUrl))
+                    .header(HttpHeaders.AUTHORIZATION, "Token token=\"" + apiToken + "\"")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(request)
+                    .retrieve()
+                    .toEntity(String.class);
         } catch (RestClientResponseException e) {
             throw rejected(e.getResponseBodyAsString());
         }
