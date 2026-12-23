@@ -31,10 +31,11 @@ COPY --from=build /app/target/*.jar /app/punto_de_sal.jar
 
 EXPOSE 8080
 
+# Memoria fija: los porcentajes toman como base el límite del plan (hasta 48 GB en
+# Railway Hobby). Se puede cambiar definiendo JAVA_TOOL_OPTIONS en el servicio.
+ENV JAVA_TOOL_OPTIONS="-Xms128m -Xmx384m -XX:+UseSerialGC"
+
 ENTRYPOINT ["java", \
-  "-XX:MaxRAMPercentage=60.0", \
-  "-XX:InitialRAMPercentage=25.0", \
-  "-XX:+UseG1GC", \
   "-XX:+OptimizeStringConcat", \
   "-Djava.security.egd=file:/dev/./urandom", \
   "-jar", "/app/punto_de_sal.jar"]
