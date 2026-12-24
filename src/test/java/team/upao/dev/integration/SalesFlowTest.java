@@ -30,10 +30,12 @@ import team.upao.dev.vouchers.service.VoucherService;
 
 import java.lang.reflect.Type;
 import java.net.URI;
+import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.format.DateTimeFormatter;
 import java.util.Base64;
@@ -775,6 +777,143 @@ class SalesFlowTest extends PostgresTest {
         List<Long> ids = new java.util.ArrayList<>();
         items.forEach(item -> ids.add(item.get(field).asLong()));
         return ids;
+    }
+
+    // ── Búsquedas y filtros ──────────────────────────────────────────
+
+    private long namedCustomer(String name, String lastname, String document) {
+        long id = customer(document, null);
+        db.update("UPDATE persons SET name = ?, lastname = ? WHERE id = ?", name, lastname, id);
+        return id;
+    }
+
+    private static String query(String text) {
+        return URLEncoder.encode(text, StandardCharsets.UTF_8);
+    }
+
+    private List<Long> found(String path) throws Exception {
+        Response response = call("GET", path, null, cajero);
+        assertEquals(200, response.status(), response.text());
+        return ids(response.body().isArray() ? response.body() : response.body().get("content"), "id");
+    }
+
+    private Set<String> foundOrders(String filters) throws Exception {
+        Response response = call("GET", "/orders?limit=50" + filters, null, mesero);
+        assertEquals(200, response.status(), response.text());
+        Set<String> ids = new java.util.HashSet<>();
+        response.body().get("content").forEach(order -> ids.add(order.get("id").asString()));
+        return ids;
+    }
+
+    @Test
+    void customersAreFoundByAnyPartOfTheirNameOrDocument() throws Exception {
+        long jose = namedCustomer("José", "Núñez Páez", "45671230");
+        long other = namedCustomer("Zoila", null, "45671239");
+        for (String text : List.of("jose", "NUÑEZ", "nunez", "José Núñez", "nunez paez jose", "671230")) {
+            assertEquals(List.of(jose), found("/customers/search?q=" + query(text)), text);
+        }
+        // Dos clientes con las mismas cifras antes daban error
+        assertEquals(List.of(jose, other), found("/customers/search?q=4567123"));
+        assertEquals(Set.of(jose, other), Set.copyOf(found("/customers/document/4567123")));
+        assertEquals(List.of(other), found("/customers/search?q=zoila"));
+        assertEquals(List.of(), found("/customers/search?q=" + query("%")));
+    }
+
+    @Test
+    void productsAreFoundWithoutAccents() throws Exception {
+        String original = db.queryForObject("SELECT name FROM product WHERE id = 6", String.class);
+        db.update("UPDATE product SET name = 'Ñoquis al Ají Ártico' WHERE id = 6");
+        try {
+            assertEquals(List.of(6L), found("/products/name-contains/" + query("noquis")));
+            assertEquals(List.of(6L), found("/products/name-contains/" + query("ártico")));
+        } finally {
+            db.update("UPDATE product SET name = ? WHERE id = 6", original);
+        }
+    }
+
+    @Test
+    void paymentFiltersAreCombined() throws Exception {
+        long ana = namedCustomer("Anaís", "Ríos", "45671230");
+        long first = paidOrder(item(SEGUNDO, 1));
+        long second = paidOrder(item(SEGUNDO, 1));
+        db.update("UPDATE payments SET customer_id = ? WHERE id = ?", ana, second);
+        db.update("UPDATE orders SET table_id = 9 WHERE id = (SELECT order_id FROM payments WHERE id = ?)", second);
+        String today = BusinessTime.today().toString(), yesterday = BusinessTime.today().minusDays(1).toString();
+        // Las 23:59 de ayer en Lima ya son hoy en UTC
+        db.update("UPDATE payments SET created_at = ? WHERE id = ?",
+                Timestamp.from(BusinessTime.startOfDay(BusinessTime.today()).minusSeconds(60)), first);
+
+        assertEquals(Set.of(first, second), Set.copyOf(found("/payments?limit=50")));
+        assertEquals(List.of(second), found("/payments?q=" + query("rios anais")));
+        assertEquals(List.of(second), found("/payments?q=456712"));
+        assertEquals(List.of(first), found("/payments?q=" + first));
+        assertEquals(List.of(), found("/payments?q=nadie"));
+        assertEquals(List.of(second), found("/payments?tableNumber=9"));
+        assertEquals(List.of(second), found("/payments?from=" + today));
+        assertEquals(List.of(first), found("/payments?to=" + yesterday));
+        assertEquals(List.of(first), found("/payments?from=" + yesterday + "&to=" + yesterday));
+        assertEquals(List.of(second), found("/payments?q=rios&tableNumber=9&from=" + today + "&to=" + today + "&status=paid&paymentType=CASH&withoutVoucher=true"));
+        assertEquals(List.of(), found("/payments?q=rios&tableNumber=1"));
+        assertEquals(400, call("GET", "/payments?from=ayer", null, cajero).status());
+    }
+
+    @Test
+    void paymentsAreFoundByTheCustomerOfTheirVoucher() throws Exception {
+        long ana = namedCustomer("Anaís", "Ríos", "45671230");
+        long identified = paidOrder(item(SEGUNDO, 1));
+        long anonymous = paidOrder(item(SEGUNDO, 1));
+        nubefactReplies(200, ACCEPTED);
+        assertEquals(201, issue(identified, "RECEIPT", ana).status());
+        nubefactReplies(200, ACCEPTED);
+        assertEquals(201, issue(anonymous, "RECEIPT", null).status());
+        sentToNubefact();
+        sentToNubefact();
+
+        assertEquals(List.of(identified), found("/payments?q=rios"));
+        assertEquals(List.of(identified), found("/payments?q=45671230"));
+        assertEquals(List.of(), found("/payments?q=nadie"));
+        assertEquals(Set.of(identified, anonymous), Set.copyOf(found("/payments")));
+    }
+
+    @Test
+    void orderFiltersAreCombined() throws Exception {
+        String cancelled = createOrder(1, item(SEGUNDO, 1));
+        assertEquals(200, call("PATCH", "/orders/status", "{\"orderId\":\"" + cancelled + "\",\"status\":\"CANCELLED\",\"reason\":\"Se fueron\"}", cajero).status());
+        String open = createOrder(1, item(SEGUNDO, 1)), old = createOrder(2, item(SEGUNDO, 1));
+        db.update("UPDATE orders SET created_at = ? WHERE id = ?",
+                Timestamp.from(BusinessTime.startOfDay(BusinessTime.today()).minusSeconds(60)), old);
+        String today = BusinessTime.today().toString();
+
+        assertEquals(Set.of(cancelled, open, old), foundOrders(""));
+        assertEquals(Set.of(cancelled, open), foundOrders("&tableNumber=1"));
+        assertEquals(Set.of(open), foundOrders("&tableNumber=1&status=PENDING,PREPARING"));
+        assertEquals(Set.of(cancelled), foundOrders("&tableNumber=1&status=CANCELLED"));
+        assertEquals(Set.of(open), foundOrders("&status=PENDING&from=" + today + "&to=" + today));
+        assertEquals(Set.of(old), foundOrders("&to=" + BusinessTime.today().minusDays(1)));
+    }
+
+    @Test
+    void vouchersAreFoundByNumberCustomerStatusAndDate() throws Exception {
+        long ana = namedCustomer("Anaís", "Ríos", "45671230");
+        nubefactReplies(200, ACCEPTED);
+        long receipt = issue(paidOrder(item(SEGUNDO, 1)), "RECEIPT", null).body().get("id").asLong();
+        nubefactReplies(200, ACCEPTED);
+        long named = issue(paidOrder(item(SEGUNDO, 1)), "RECEIPT", ana).body().get("id").asLong();
+        db.update("UPDATE vouchers SET status = 'VOIDED', issued_at = ? WHERE id = ?",
+                Timestamp.from(BusinessTime.startOfDay(BusinessTime.today()).minusSeconds(60)), receipt);
+        String today = BusinessTime.today().toString();
+
+        assertEquals(Set.of(receipt, named), Set.copyOf(found("/vouchers")));
+        assertEquals(Set.of(receipt, named), Set.copyOf(found("/vouchers?q=bbb1")));
+        for (String text : List.of("BBB1-000002", "bbb1-2", "BBB1 - 2", "2", "0002", "rios", "Anaís", "45671230")) {
+            assertEquals(List.of(named), found("/vouchers?q=" + query(text)), text);
+        }
+        assertEquals(List.of(), found("/vouchers?q=FFF1-2"));
+        assertEquals(List.of(receipt), found("/vouchers?status=VOIDED"));
+        assertEquals(List.of(named), found("/vouchers?from=" + today));
+        assertEquals(List.of(), found("/vouchers?from=" + today + "&status=VOIDED"));
+        sentToNubefact();
+        sentToNubefact();
     }
 
     @Test
