@@ -21,6 +21,13 @@ public class InventoryValidationService {
         UnitConverter.validateQuantity(quantity);
     }
     
+    /** Un insumo puede estar agotado: se acepta 0, a diferencia de una receta o un descuento. */
+    public void validateStock(BigDecimal quantity) {
+        if (quantity == null || quantity.signum() < 0) {
+            throw new IllegalArgumentException("La cantidad no puede ser negativa");
+        }
+    }
+
     /**
      * Valida que una unidad sea válida
      */

@@ -21,6 +21,7 @@ public class TableController {
 
     private final TableService tableService;
 
+    @PreAuthorize("hasAnyRole('GERENTE','ADMINISTRADOR')")
     @PostMapping
     public ResponseEntity<TableModel> create(@RequestBody @Valid TableDto tableModel) {
         return ResponseEntity.status(HttpStatus.CREATED).body(tableService.create(tableModel));
@@ -43,11 +44,13 @@ public class TableController {
         return ResponseEntity.ok(tableService.findByNumber(number));
     }
 
+    @PreAuthorize("hasAnyRole('GERENTE','ADMINISTRADOR')")
     @PutMapping("/{id}")
     public ResponseEntity<TableModel> update(@PathVariable Long id, @RequestBody @Valid TableDto tableModel) {
         return ResponseEntity.ok(tableService.update(id, tableModel));
     }
 
+    @PreAuthorize("hasAnyRole('GERENTE','ADMINISTRADOR')")
     @DeleteMapping("/{id}")
     public ResponseEntity<String> delete(@PathVariable Long id) {
         return ResponseEntity.ok(tableService.delete(id));

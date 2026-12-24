@@ -19,6 +19,8 @@ public class PensionistaResponseDto {
     private Double planTotalPaid;
     private Integer creditsRemaining;
     private Integer creditsUsed;
+    /** Comprometidos en separaciones sin entregar */
+    private Integer creditsReserved;
     private LocalDate startDate;
     private Boolean active;
     private String notes;

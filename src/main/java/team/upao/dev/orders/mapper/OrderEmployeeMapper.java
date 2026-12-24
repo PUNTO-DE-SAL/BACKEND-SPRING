@@ -14,7 +14,6 @@ import java.util.List;
 public class OrderEmployeeMapper {
     public OrderEmployeeModel toModel(OrderEmployeeResponseDto dto, OrderModel order, EmployeeModel employee) {
         return OrderEmployeeModel.builder()
-                .minutesSpent(dto.getMinutesSpent() != null ? dto.getMinutesSpent() : 0)
                 .order(order)
                 .employee(employee)
                 .build();
@@ -25,7 +24,6 @@ public class OrderEmployeeMapper {
                 .id(orderEmployee.getId())
                 .orderId(orderEmployee.getOrder().getId())
                 .employeeId(orderEmployee.getEmployee().getId())
-                .minutesSpent(orderEmployee.getMinutesSpent())
                 .employeeName(orderEmployee.getEmployee().getName())
                 .employeeLastname(orderEmployee.getEmployee().getLastname())
                 .build();

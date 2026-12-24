@@ -1,5 +1,6 @@
 package team.upao.dev.payments.service;
 
+import team.upao.dev.payments.dto.PaymentFilterDto;
 import team.upao.dev.common.dto.PaginationRequestDto;
 import team.upao.dev.common.dto.PaginationResponseDto;
 import team.upao.dev.payments.dto.PaymentRequestDto;
@@ -36,7 +37,7 @@ public interface PaymentService {
     PaymentResponseDto findById(Long id);
     PaymentModel findModelById(Long id);
     Optional<PaymentResponseDto> findByOrderId(UUID orderId);
-    PaginationResponseDto<PaymentResponseDto> findAll(PaginationRequestDto paginationRequestDto, String status, PaymentType paymentType);
+    PaginationResponseDto<PaymentResponseDto> findAll(PaginationRequestDto paginationRequestDto, PaymentFilterDto filter);
     PaymentResponseDto update(Long id, PaymentRequestDto paymentResponseDto);
     String delete(Long id);
 }

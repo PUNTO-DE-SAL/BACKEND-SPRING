@@ -1,5 +1,7 @@
 package team.upao.dev.pensionistas.model;
 
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 import jakarta.persistence.*;
 import lombok.*;
 import org.springframework.data.annotation.CreatedDate;
@@ -37,10 +39,12 @@ public class PensionistaModel {
 
     /** Precio con descuento por almuerzo (ej. 9.00). */
     @Column(nullable = false)
+    @JdbcTypeCode(SqlTypes.NUMERIC)
     private Double planPricePerMeal;
 
     /** Monto total pagado upfront (planCredits × planPricePerMeal). */
     @Column(nullable = false)
+    @JdbcTypeCode(SqlTypes.NUMERIC)
     private Double planTotalPaid;
 
     /** Créditos disponibles; se decrementa en cada entrega. */

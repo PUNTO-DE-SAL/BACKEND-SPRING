@@ -13,6 +13,8 @@ import java.util.Optional;
 public interface IProductInventoryRepository extends JpaRepository<ProductInventoryModel, Long> {
   
 List<ProductInventoryModel> findByProductId(Long productId);
+boolean existsByInventoryId(Long inventoryId);
+boolean existsByProductIdAndInventoryId(Long productId, Long inventoryId);
 //Se supone q hace un join con la tabla product para conseguir su nombre
 Optional<ProductInventoryModel> findByProduct_NameIgnoreCase(String name);
 

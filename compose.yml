@@ -23,6 +23,12 @@ services:
       - JWT_SECRET_KEY=${JWT_SECRET_KEY}
       - NUBEFACT_API_URL=${NUBEFACT_API_URL}
       - NUBEFACT_API_TOKEN=${NUBEFACT_API_TOKEN}
+      - BILLING_ENABLED=${BILLING_ENABLED:-false}
+      - BILLING_IGV=${BILLING_IGV:-}
+      - BILLING_RECEIPT_SERIES=${BILLING_RECEIPT_SERIES:-}
+      - BILLING_INVOICE_SERIES=${BILLING_INVOICE_SERIES:-}
+      - BILLING_RECEIPT_START=${BILLING_RECEIPT_START:-1}
+      - BILLING_INVOICE_START=${BILLING_INVOICE_START:-1}
       - CULQI_ENABLED=${CULQI_ENABLED:-false}
       - CULQI_RSA_PUBLIC_KEY=${CULQI_RSA_PUBLIC_KEY}
       - CULQI_RSA_ID=${CULQI_RSA_ID}
@@ -37,14 +43,14 @@ services:
     restart: "no"
 
   db:
-    image: postgres:15.17-trixie
+    image: postgres:18
     ports:
       - "${DB_PORT}:5432"
     environment:
       - POSTGRES_PASSWORD=${SPRING_DATASOURCE_PASSWORD}
       - POSTGRES_DB=${DB_NAME}
     volumes:
-      - db_data:/var/lib/postgresql/data
+      - db_data_18:/var/lib/postgresql
     healthcheck:
       test: ["CMD", "pg_isready", "-U", "postgres"]
       interval: 10s
@@ -53,4 +59,5 @@ services:
       start_period: 10s
 
 volumes:
-  db_data:
+  # PostgreSQL 18 usa otro formato: el volumen anterior (db_data) no se toca
+  db_data_18:

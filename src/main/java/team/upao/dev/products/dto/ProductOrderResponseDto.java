@@ -25,7 +25,6 @@ public class ProductOrderResponseDto {
     @NotNull
     private Double subtotal;
 
-    private String status;
 
     private UUID orderId;
 

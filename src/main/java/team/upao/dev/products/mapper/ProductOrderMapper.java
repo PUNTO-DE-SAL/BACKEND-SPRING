@@ -42,12 +42,10 @@ public class ProductOrderMapper {
                         productOrderModel.getServedQuantity() != null ? productOrderModel.getServedQuantity() : 0)
                 .unitPrice(productOrderModel.getUnitPrice())
                 .subtotal(productOrderModel.getSubtotal())
-                .status(productOrderModel.getStatus() != null ? productOrderModel.getStatus().name()
-                        : OrderStatus.PENDING.name())
                 .orderId(productOrderModel.getOrder().getId())
                 .productId(productOrderModel.getProduct().getId())
                 .productName(productOrderModel.getProduct().getName())
-                .productTypeName(productOrderModel.getProduct().getProductType().getName())
+                .productTypeName(productOrderModel.typeName())
                 .build();
     }
 

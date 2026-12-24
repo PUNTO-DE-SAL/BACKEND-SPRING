@@ -15,6 +15,9 @@ public interface PensionistaService extends BaseService<PensionistaRequestDto, P
     PensionistaResponseDto renew(Long id, Integer additionalCredits);
     PensionistaModel findModelById(Long id);
 
-    /** Descuenta un crédito y registra el consumo. Llamado desde SeparacionService al entregar. */
+    /** Bloquea al pensionista y comprueba que tenga estos créditos libres, sin contar los ya separados. */
+    PensionistaModel requireCredits(Long id, int credits);
+
+    /** Descuenta los créditos de la separación y registra el consumo. Llamado desde SeparacionService al entregar. */
     void registrarConsumo(PensionistaModel pensionista, SeparacionModel separacion);
 }

@@ -1,5 +1,6 @@
 package team.upao.dev.inventory.service.Impl;
 
+import team.upao.dev.exceptions.DuplicateResourceException;
 import java.math.BigDecimal;
 import java.util.List;
 
@@ -66,6 +67,9 @@ public class ProductInventoryServiceImpl implements ProductInventoryService {
             .build();
         
         validationService.validateUnitCompatibility(tempModel, inventory);    
+        if (productInventoryRepository.existsByProductIdAndInventoryId(product.getId(), inventory.getId())) {
+            throw new DuplicateResourceException(inventory.getName() + " ya está en la receta de " + product.getName());
+        }
 
         // Mapear y guardar
         ProductInventoryModel model = productInventoryMapper.toModel(request, product, inventory);

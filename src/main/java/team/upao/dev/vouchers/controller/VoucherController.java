@@ -1,12 +1,18 @@
 package team.upao.dev.vouchers.controller;
 
+import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
-import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
+import java.util.List;
 import team.upao.dev.common.dto.PaginationRequestDto;
 import team.upao.dev.common.dto.PaginationResponseDto;
-import team.upao.dev.vouchers.dto.VoucherRequestDto;
+import team.upao.dev.vouchers.dto.BillingSettingsDto;
+import team.upao.dev.vouchers.dto.IssueVoucherDto;
+import team.upao.dev.vouchers.dto.VoidVoucherDto;
+import team.upao.dev.vouchers.dto.VoucherFilterDto;
 import team.upao.dev.vouchers.dto.VoucherResponseDto;
 import team.upao.dev.vouchers.service.VoucherService;
 
@@ -17,20 +23,37 @@ import team.upao.dev.vouchers.service.VoucherService;
 public class VoucherController {
     private final VoucherService voucherService;
 
-    @PostMapping
-    public ResponseEntity<VoucherResponseDto> create(@RequestBody VoucherRequestDto voucherRequestDto) {
-        return ResponseEntity.ok(voucherService.create(voucherRequestDto));
-    }
-
     @GetMapping
-    public ResponseEntity<PaginationResponseDto<VoucherResponseDto>> findAll(PaginationRequestDto paginationRequestDto) {
-        return ResponseEntity.ok(voucherService.findAll(paginationRequestDto));
+    public ResponseEntity<PaginationResponseDto<VoucherResponseDto>> findAll(PaginationRequestDto paginationRequestDto,
+                                                                             VoucherFilterDto filter) {
+        return ResponseEntity.ok(voucherService.findAll(paginationRequestDto, filter));
     }
 
-    @PatchMapping("/{voucherId}/payment/{paymentId}")
-    public ResponseEntity<VoucherResponseDto> associatePayment(
-            @PathVariable Long voucherId,
-            @PathVariable Long paymentId) {
-        return ResponseEntity.ok(voucherService.associatePayment(voucherId, paymentId));
+    @GetMapping("/unresolved")
+    public ResponseEntity<List<VoucherResponseDto>> unresolved() {
+        return ResponseEntity.ok(voucherService.findUnresolved());
+    }
+
+    /** Todo el personal ve el desglose del IGV en los pedidos. */
+    @GetMapping("/settings")
+    @PreAuthorize("isAuthenticated()")
+    public ResponseEntity<BillingSettingsDto> settings() {
+        return ResponseEntity.ok(voucherService.settings());
+    }
+
+    @PostMapping
+    public ResponseEntity<VoucherResponseDto> issue(@RequestBody @Valid IssueVoucherDto request) {
+        return ResponseEntity.status(HttpStatus.CREATED).body(voucherService.issue(request));
+    }
+
+    @PostMapping("/{id}/refresh")
+    public ResponseEntity<VoucherResponseDto> refresh(@PathVariable Long id) {
+        return ResponseEntity.ok(voucherService.refresh(id));
+    }
+
+    @PostMapping("/{id}/void")
+    @PreAuthorize("hasAnyRole('GERENTE','ADMINISTRADOR')")
+    public ResponseEntity<VoucherResponseDto> voidVoucher(@PathVariable Long id, @RequestBody @Valid VoidVoucherDto request) {
+        return ResponseEntity.ok(voucherService.voidVoucher(id, request.reason()));
     }
 }

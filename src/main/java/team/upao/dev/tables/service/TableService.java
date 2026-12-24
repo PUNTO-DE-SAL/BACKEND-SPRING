@@ -12,7 +12,6 @@ public interface TableService {
     /** Mesa bloqueada hasta el fin de la transacción en curso. */
     TableModel findByIdForUpdate(Long id);
     TableModel findByNumber(String number);
-    Boolean existsByNumber(String number);
     TableModel create(TableDto table);
     TableModel update(Long id, TableDto table);
     String delete(Long id);

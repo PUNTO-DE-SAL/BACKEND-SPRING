@@ -14,8 +14,7 @@ import java.time.Instant;
 @Table(
         name = "tokens",
         indexes = {
-                @Index(name = "idx_tokens_user_id", columnList = "user_id"),
-                @Index(name = "idx_tokens_token", columnList = "token", unique = true)
+                @Index(name = "tokens_token_key", columnList = "token", unique = true)
         }
 )
 public class TokenModel {

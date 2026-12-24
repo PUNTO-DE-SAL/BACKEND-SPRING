@@ -1,6 +1,8 @@
 package team.upao.dev.products.service.impl;
 
+import team.upao.dev.common.utils.SearchText;
 import java.util.List;
+import java.util.Optional;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
@@ -24,6 +26,7 @@ import team.upao.dev.inventory.dto.ProductInventoryResponseDto;
 import team.upao.dev.inventory.dto.ProductInventoryUpdateDto;
 import team.upao.dev.inventory.dto.InventoryRequestDto;
 import team.upao.dev.inventory.dto.InventoryResponseDto;
+import team.upao.dev.inventory.dto.InventoryUpdateDto;
 import team.upao.dev.inventory.enums.InventoryType;
 import team.upao.dev.inventory.enums.UnitOfMeasure;
 import team.upao.dev.inventory.service.ProductInventoryService;
@@ -65,45 +68,23 @@ public class ProductServiceImpl implements ProductService {
 
     @Override
     public List<ProductResponseDto> findByIds(List<Long> ids) {
-        List<ProductModel> products = productRepository.findAllById(ids);
-
-        if (products.isEmpty()) {
-            throw new ResourceNotFoundException("No products found with the provided IDs.");
-        }
-
-        return productMapper.toDto(products)
-                .stream()
-                .filter(p -> Boolean.TRUE.equals(p.getActive()))
-                .toList();
+        // También los eliminados: un pedido abierto puede tenerlos
+        return productMapper.toDto(productRepository.findAllById(ids));
     }
 
     @Override
     public PaginationResponseDto<ProductResponseDto> findAll(PaginationRequestDto requestDto) {
-        final Pageable pageable = PaginationUtils.getPageable(requestDto);
-        final Page<ProductModel> entities = productRepository.findAll(pageable);
-        final List<ProductResponseDto> productResponseDtos = productMapper.toDto(entities.getContent())
-                .stream()
-                .filter(p -> Boolean.TRUE.equals(p.getActive()))
-                .toList();
-        return new PaginationResponseDto<>(
-                productResponseDtos,
-                entities.getTotalPages(),
-                entities.getTotalElements(),
-                entities.getSize(),
-                entities.getNumber() + 1,
-                entities.isEmpty()
-        );
+        return toPage(productRepository.findAllByActiveTrue(PaginationUtils.getPageable(requestDto)));
     }
 
+    @Override
     public PaginationResponseDto<ProductResponseDto> findAllByProductTypeId(Long productTypeId, PaginationRequestDto requestDto) {
-        final Pageable pageable = PaginationUtils.getPageable(requestDto);
-        final Page<ProductModel> entities = productRepository.findAllByProductTypeId(productTypeId, pageable);
-        final List<ProductResponseDto> productResponseDtos = productMapper.toDto(entities.getContent())
-                .stream()
-                .filter(p -> Boolean.TRUE.equals(p.getActive()))
-                .toList();
+        return toPage(productRepository.findAllByProductTypeIdAndActiveTrue(productTypeId, PaginationUtils.getPageable(requestDto)));
+    }
+
+    private PaginationResponseDto<ProductResponseDto> toPage(Page<ProductModel> entities) {
         return new PaginationResponseDto<>(
-                productResponseDtos,
+                productMapper.toDto(entities.getContent()),
                 entities.getTotalPages(),
                 entities.getTotalElements(),
                 entities.getSize(),
@@ -124,9 +105,7 @@ public class ProductServiceImpl implements ProductService {
 
     @Override
     public List<ProductResponseDto> findByNameContaining(String name) {
-        List<ProductModel> products = productRepository
-                .findByNameContainingIgnoreCase(name)
-                .orElseThrow(() -> new ResourceNotFoundException("No products found containing name: " + name));
+        List<ProductModel> products = productRepository.searchByName(SearchText.contains(name));
 
         return productMapper.toDto(products)
                 .stream()
@@ -158,8 +137,11 @@ public class ProductServiceImpl implements ProductService {
     @Override
     @Transactional
     public ProductResponseDto create(ProductRequestDto product) {
-        if (productRepository.existsByName(product.getName()))
-            throw new DuplicateResourceException("Product with name: " + product.getName() + " already exists");
+        product.setName(product.getName().trim());
+        requireFreeName(product.getName(), -1L);
+        // El nombre de un producto eliminado lo recupera, con su historial de ventas
+        Optional<ProductModel> deleted = productRepository.findFirstByNameIgnoreCaseAndActiveFalseOrderByIdDesc(product.getName());
+        if (deleted.isPresent()) return restore(deleted.get().getId(), product);
 
         ProductModel productModel = productMapper.toModel(product);
         ProductTypeModel productType = productTypeService.findModelById(product.getProductTypeId());
@@ -167,6 +149,7 @@ public class ProductServiceImpl implements ProductService {
         productModel.setProductType(productType);
 
         productRepository.save(productModel);
+        publishChange("PRODUCT_CHANGED", productModel);
 
         String productTypeName = productType.getName().toUpperCase();
         
@@ -182,7 +165,8 @@ public class ProductServiceImpl implements ProductService {
             // Crear el item en inventario con la cantidad inicial
             InventoryRequestDto inventoryRequest = InventoryRequestDto.builder()
                     .name(product.getName())
-                    .quantity(product.getInitialQuantity() != null ? product.getInitialQuantity() : java.math.BigDecimal.ONE)
+                    .quantity(product.getInitialQuantity() != null ? product.getInitialQuantity() : java.math.BigDecimal.ZERO)
+                    .minStock(product.getMinStock())
                     .type(inventoryType)
                     .unitOfMeasure(UnitOfMeasure.UNIDAD) // Bebidas y descartables siempre en UNIDAD
                     .build();
@@ -224,10 +208,52 @@ public class ProductServiceImpl implements ProductService {
         return productMapper.toDto(productModel);
     }
 
+    private void requireFreeName(String name, Long id) {
+        if (productRepository.existsByNameIgnoreCaseAndActiveTrueAndIdNot(name, id)) {
+            throw new DuplicateResourceException("Ya existe un producto llamado " + name);
+        }
+    }
+
+    private ProductResponseDto restore(Long id, ProductRequestDto product) {
+        log.info("Se recupera el producto eliminado {}", id);
+        product.setActive(true);
+        product.setAvailable(product.getAvailable() == null || product.getAvailable());
+        if (product.getRecipe() == null) product.setRecipe(List.of());
+        update(id, product);
+
+        InventoryModel stock = findModelById(id).getInventoryItem();
+        if (stock != null) {
+            inventoryService.update(stock.getId(), InventoryUpdateDto.builder()
+                    .quantity(product.getInitialQuantity() != null ? product.getInitialQuantity() : java.math.BigDecimal.ZERO)
+                    .minStock(product.getMinStock())
+                    .build());
+        }
+        return productMapper.toDto(findModelById(id));
+    }
+
+    /** Avisa a las demás pantallas para que recarguen el catálogo. */
+    private void publishChange(String type, ProductModel product) {
+        WsProductEvent event = WsProductEvent.builder()
+                .type(type)
+                .productId(product.getId())
+                .productName(product.getName())
+                .available(Boolean.TRUE.equals(product.getActive()) && Boolean.TRUE.equals(product.getAvailable()))
+                .build();
+        AfterCommit.run(() -> {
+            try {
+                messagingTemplate.convertAndSend("/topic/products", event);
+            } catch (Exception e) {
+                log.warn("No se pudo publicar evento WS de producto: {}", e.getMessage());
+            }
+        });
+    }
+
     @Override
     @Transactional
     public ProductResponseDto update(Long id, ProductRequestDto product) {
         ProductModel productExisting = findModelById(id);
+        if (!productExisting.getName().equalsIgnoreCase(product.getName().trim())) requireFreeName(product.getName().trim(), id);
+        publishChange("PRODUCT_CHANGED", productExisting);
         
         // Detectar cambio de categoría
         Long oldTypeId = productExisting.getProductType().getId();
@@ -298,6 +324,7 @@ public class ProductServiceImpl implements ProductService {
                 InventoryRequestDto inventoryRequest = InventoryRequestDto.builder()
                         .name(productExisting.getName())
                         .quantity(product.getInitialQuantity() != null ? product.getInitialQuantity() : java.math.BigDecimal.ZERO)
+                        .minStock(product.getMinStock())
                         .type(invType)
                         .unitOfMeasure(UnitOfMeasure.UNIDAD)
                         .build();
@@ -516,11 +543,12 @@ public class ProductServiceImpl implements ProductService {
         ProductModel product = this.findModelById(id);
         product.setActive(false);
         productRepository.save(product);
+        publishChange("PRODUCT_CHANGED", product);
         return "Product with id " + id + " has been marked as unavailable.";
     }
 
+    /** Sin transacción: no retiene una conexión de la base mientras responde S3. */
     @Override
-    @Transactional
     public int syncImagesFromS3() {
         log.info("Iniciando sincronización de imágenes de productos con S3...");
 
@@ -549,8 +577,7 @@ public class ProductServiceImpl implements ProductService {
                         bucketName, region, expectedFileName);
 
                 if (!newImageUrl.equals(product.getImageUrl())) {
-                    product.setImageUrl(newImageUrl);
-                    productRepository.save(product);
+                    productRepository.updateImageUrlById(product.getId(), newImageUrl);
                     updated++;
                     log.info("Imagen actualizada: '{}' → {}", product.getName(), newImageUrl);
                 }

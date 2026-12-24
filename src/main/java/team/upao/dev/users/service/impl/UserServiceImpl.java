@@ -1,5 +1,9 @@
 package team.upao.dev.users.service.impl;
 
+import team.upao.dev.employees.model.EmployeeModel;
+import java.util.stream.Collectors;
+import java.util.function.Function;
+import java.util.Map;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import team.upao.dev.auth.repository.ITokenRepository;
 import lombok.RequiredArgsConstructor;
@@ -117,10 +121,15 @@ public class UserServiceImpl implements UserService {
         final Pageable pageable = PaginationUtils.getPageable(requestDto);
         final Page<UserModel> entities = userRepository.findAll(pageable);
         List<UserResponseDto> userDtos = userMapper.toDto(entities.getContent());
+        // Una sola consulta para todos los nombres; una cuenta sin empleado queda sin nombre
+        Map<Long, EmployeeModel> employees = userRepository
+                .findEmployeesByUserIds(entities.map(UserModel::getId).getContent()).stream()
+                .collect(Collectors.toMap(employee -> employee.getUser().getId(), Function.identity()));
         userDtos.forEach(u -> {
-            PersonByFullName person = this.findByUsernameWithFullName(u.getUsername());
-            u.setName(person.name());
-            u.setLastname(person.lastname());
+            EmployeeModel employee = employees.get(u.getId());
+            if (employee == null) return;
+            u.setName(employee.getName());
+            u.setLastname(employee.getLastname());
         });
         return new PaginationResponseDto<>(
                 userDtos,

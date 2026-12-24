@@ -12,6 +12,7 @@ import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
 import team.upao.dev.auth.dto.*;
 import team.upao.dev.auth.service.AuthService;
+import team.upao.dev.auth.service.LoginAttemptLimiter;
 import team.upao.dev.users.dto.UserDto;
 
 @Slf4j
@@ -20,6 +21,7 @@ import team.upao.dev.users.dto.UserDto;
 @RequiredArgsConstructor
 public class AuthController {
     private final AuthService authService;
+    private final LoginAttemptLimiter loginAttempts;
 
     @GetMapping("/check-status")
     @PreAuthorize("isAuthenticated()")
@@ -42,8 +44,18 @@ public class AuthController {
     }
 
     @PostMapping("/login")
-    public ResponseEntity<AuthResponseDto> login(@Valid @RequestBody LoginDto request) {
-        return new ResponseEntity<>(authService.login(request), HttpStatus.OK);
+    public ResponseEntity<AuthResponseDto> login(@Valid @RequestBody LoginDto request, HttpServletRequest http) {
+        String ip = clientIp(http);
+        loginAttempts.register(request.getUsername(), ip);
+        AuthResponseDto response = authService.login(request);
+        loginAttempts.succeeded(request.getUsername(), ip);
+        return ResponseEntity.ok(response);
+    }
+
+    /** Railway entrega la IP real en X-Real-IP; sin proxy (en local) se usa la de la conexión. */
+    private static String clientIp(HttpServletRequest request) {
+        String realIp = request.getHeader("X-Real-IP");
+        return realIp == null || realIp.isBlank() ? request.getRemoteAddr() : realIp.strip();
     }
 
     @PostMapping("/register")

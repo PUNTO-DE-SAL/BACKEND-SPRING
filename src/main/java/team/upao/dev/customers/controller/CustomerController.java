@@ -24,9 +24,10 @@ public class CustomerController extends BaseController<CustomerRequestRequestDto
         return customerService;
     }
 
+    /** Por nombre, apellido o documento, aunque estén incompletos. */
     @GetMapping("/search")
-    public List<CustomerResponseDto> searchByName(@RequestParam String q) {
-        return customerService.searchByName(q);
+    public List<CustomerResponseDto> search(@RequestParam String q) {
+        return customerService.search(q);
     }
 
     @GetMapping("/email/{email}")
