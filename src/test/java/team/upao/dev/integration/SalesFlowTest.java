@@ -26,6 +26,7 @@ import org.springframework.web.socket.client.standard.StandardWebSocketClient;
 import org.springframework.web.socket.messaging.WebSocketStompClient;
 import team.upao.dev.common.utils.BusinessTime;
 import team.upao.dev.integrations.culqi.dto.CulqiOrderRequestDto;
+import team.upao.dev.integrations.factiliza.dto.DniResponseDto;
 import team.upao.dev.vouchers.config.BillingSettings;
 import team.upao.dev.vouchers.enums.IgvPlan;
 import team.upao.dev.vouchers.enums.VoucherType;
@@ -524,10 +525,14 @@ class SalesFlowTest extends PostgresTest {
         return payCash(id).body().get("id").asLong();
     }
 
+    private Response pay(String order, long customer) throws Exception {
+        return call("POST", "/payments", "{\"orderId\":\"" + order + "\",\"paymentType\":\"CASH\",\"customerId\":" + customer + "}", cajero);
+    }
+
     private long customer(String document, String address) {
         db.update("DELETE FROM customers WHERE document_number = ?", document);
         Long id = db.queryForObject("INSERT INTO persons (name, lastname, active, created_at, updated_at) VALUES ('Ana', 'Prueba', true, now(), now()) RETURNING id", Long.class);
-        db.update("INSERT INTO customers (id, document_number, document_type, complete_address) VALUES (?, ?, ?, ?)",
+        db.update("INSERT INTO customers (id, document_number, document_type, complete_address, document_verified) VALUES (?, ?, ?, ?, TRUE)",
                 id, document, document.length() == 11 ? "RUC" : "DNI", address);
         return id;
     }
@@ -1555,6 +1560,59 @@ class SalesFlowTest extends PostgresTest {
         Response document = call("POST", "/customers", "{\"name\":\"Otro\",\"documentNumber\":\"45671277\"}", cajero);
         assertEquals(409, document.status(), document.text());
         assertEquals(200, call("PUT", "/customers/" + owner, "{\"name\":\"Dueña\",\"phone\":\"+51987000111\",\"documentNumber\":\"45671277\"}", admin).status());
+    }
+
+    @Test
+    void aCustomerOnlyNeedsANameButItsDniMustBeConsultedToCharge() throws Exception {
+        db.update("DELETE FROM customers WHERE document_number IN ('70000001', '70000002')");
+        DniResponseDto found = new DniResponseDto();
+        found.setSuccess(true);
+        found.setData(new DniResponseDto.DataDni());
+        when(factilizaClient.consultaDni("70000001")).thenReturn(found);
+
+        // Solo con el nombre se cobra y se emite, sin gastar consultas
+        Response named = call("POST", "/customers", "{\"name\":\"Rosa\"}", cajero);
+        assertTrue(named.status() < 300, named.text());
+        long rosa = named.body().get("id").asLong();
+        long payment = pay(deliveredOrder(), rosa).body().get("id").asLong();
+        nubefactReplies(200, ACCEPTED);
+        assertEquals(201, issue(payment, "RECEIPT", null).status());
+        assertEquals("-", sentToNubefact().get("cliente_numero_de_documento").asString());
+        verify(factilizaClient, never()).consultaDni(anyString());
+
+        // Escrito a mano se guarda, pero no sirve para cobrar
+        String withDni = "{\"name\":\"Rosa\",\"documentNumber\":\"70000001\"}";
+        assertFalse(call("PUT", "/customers/" + rosa, withDni, cajero).body().get("documentVerified").asBoolean());
+        String order = deliveredOrder();
+        Response rejected = pay(order, rosa);
+        assertEquals(400, rejected.status());
+        assertTrue(rejected.text().contains("70000001"), rejected.text());
+
+        // Se consulta una sola vez aunque se pida de nuevo
+        for (int i = 0; i < 2; i++) assertEquals(200, call("GET", "/factiliza/consultar/dni/70000001", null, cajero).status());
+        verify(factilizaClient, times(1)).consultaDni("70000001");
+        assertTrue(call("PUT", "/customers/" + rosa, withDni, cajero).body().get("documentVerified").asBoolean());
+        assertEquals(201, pay(order, rosa).status());
+
+        // Otro documento vuelve a quedar sin consultar, y vacío lo quita
+        assertFalse(call("PUT", "/customers/" + rosa, withDni.replace("70000001", "70000002"), cajero)
+                .body().get("documentVerified").asBoolean());
+        JsonNode cleared = call("PUT", "/customers/" + rosa, withDni.replace("70000001", ""), cajero).body();
+        assertTrue(cleared.get("documentNumber").isNull());
+        assertEquals(201, pay(deliveredOrder(), rosa).status());
+    }
+
+    @Test
+    void theDniOfASeparacionIsOnlyRequiredByItsVoucher() throws Exception {
+        long customer = customer("70000003", null);
+        db.update("UPDATE customers SET document_verified = FALSE WHERE id = ?", customer);
+        long payment = paidOrder(item(SEGUNDO, 1));
+        db.update("UPDATE payments SET customer_id = ? WHERE id = ?", customer, payment);
+
+        Response rejected = issue(payment, "RECEIPT", null);
+        assertEquals(400, rejected.status());
+        assertTrue(rejected.text().contains("70000003"), rejected.text());
+        assertEquals(0, db.queryForObject("SELECT COUNT(*) FROM vouchers", Integer.class));
     }
 
     @Test
