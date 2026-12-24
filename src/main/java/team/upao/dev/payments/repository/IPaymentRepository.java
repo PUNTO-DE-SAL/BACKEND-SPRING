@@ -17,6 +17,9 @@ public interface IPaymentRepository extends JpaRepository<PaymentModel, Long> {
     @Query("SELECT p FROM PaymentModel p WHERE p.order.id = :orderId")
     Optional<PaymentModel> findByOrderId(@Param("orderId") UUID orderId);
 
+    @Query("SELECT p.order.id FROM PaymentModel p WHERE p.externalId = :externalId")
+    Optional<UUID> findOrderIdByExternalId(@Param("externalId") String externalId);
+
     Page<PaymentModel> findAllByState(Pageable pageable, String state);
     Page<PaymentModel> findAllByPaymentType(Pageable pageable, PaymentType paymentType);
     Page<PaymentModel> findAllByStateAndPaymentType(Pageable pageable, String state, PaymentType paymentType);

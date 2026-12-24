@@ -33,6 +33,10 @@ public class OrderResponseDto {
     private Instant updatedAt;
     private Instant paidAt;
 
+    private String cancelReason;
+    private String cancelledBy;
+    private Instant cancelledAt;
+
     @NotNull
     private List<ProductOrderResponseDto> productOrders;
 

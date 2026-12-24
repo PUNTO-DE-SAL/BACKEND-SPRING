@@ -59,6 +59,14 @@ public class TableServiceImpl implements TableService {
     }
 
     @Override
+    @Transactional
+    public TableModel findByIdForUpdate(Long id) {
+        return tableRepository
+                .findByIdForUpdate(id)
+                .orElseThrow(() -> new ResourceNotFoundException("Table not found with id: " + id));
+    }
+
+    @Override
     @Transactional(readOnly = true)
     public TableModel findByNumber(String number) {
         return tableRepository

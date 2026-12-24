@@ -66,4 +66,15 @@ public interface IInventoryRepository extends JpaRepository<InventoryModel, Long
     @Query("update InventoryModel i set i.unitOfMeasure = :unitOfMeasure where i.id = :id")
     void updateUnitOfMeasureById(@Param("id") Long id, @Param("unitOfMeasure") String unitOfMeasure);
 
-}   
+    /**
+     * Descuenta en una sola sentencia para que dos pedidos simultáneos no vendan el mismo stock.
+     * @return 1 si había stock suficiente, 0 si no
+     */
+    @Modifying(flushAutomatically = true)
+    @Query("update InventoryModel i set i.quantity = i.quantity - :quantity where i.id = :id and i.quantity >= :quantity")
+    int deductQuantity(@Param("id") Long id, @Param("quantity") BigDecimal quantity);
+
+    @Modifying(flushAutomatically = true)
+    @Query("update InventoryModel i set i.quantity = i.quantity + :quantity where i.id = :id")
+    int addQuantity(@Param("id") Long id, @Param("quantity") BigDecimal quantity);
+}

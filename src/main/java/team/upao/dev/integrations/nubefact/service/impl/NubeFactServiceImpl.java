@@ -43,6 +43,7 @@ public class NubeFactServiceImpl implements NubefactService {
      * Retorna el siguiente número disponible para la serie dada.
      * Consulta el máximo número ya guardado en la DB y suma 1.
      * Si no hay comprobantes previos para esa serie, empieza en 1.
+     * Los envíos son synchronized para que dos cajeros no tomen el mismo número.
      */
     private int nextNumber(String series) {
         return voucherRepository.findMaxNumberBySeries(series)
@@ -53,7 +54,7 @@ public class NubeFactServiceImpl implements NubefactService {
     // ── Envío ────────────────────────────────────────────────────────
 
     @Override
-    public ResponseEntity<String> sendInvoice(NubefactInvoiceRequestDto requestBody) {
+    public synchronized ResponseEntity<String> sendInvoice(NubefactInvoiceRequestDto requestBody) {
         normalize(requestBody);
 
         // Auto-incrementar el número para evitar duplicados en Nubefact
@@ -80,7 +81,7 @@ public class NubeFactServiceImpl implements NubefactService {
                 log.info("Voucher creado desde factura Nubefact (serie={} numero={}, paymentId={})",
                         voucherReq.getSeries(), voucherReq.getNumero(), voucherReq.getPaymentId());
             } catch (Exception e) {
-                log.warn("No se pudo guardar el voucher de factura: {}", e.getMessage());
+                log.error("Factura {}-{} emitida en Nubefact pero no guardada", requestBody.getSerie(), numero, e);
             }
         } else {
             log.warn("Nubefact sendInvoice no retornó 2xx: {}", response != null ? response.getStatusCode() : "null");
@@ -90,7 +91,7 @@ public class NubeFactServiceImpl implements NubefactService {
     }
 
     @Override
-    public ResponseEntity<String> sendReceipt(NubefactReceiptRequestDto requestBody) {
+    public synchronized ResponseEntity<String> sendReceipt(NubefactReceiptRequestDto requestBody) {
         normalize(requestBody);
 
         // Auto-incrementar el número para evitar duplicados en Nubefact
@@ -116,7 +117,7 @@ public class NubeFactServiceImpl implements NubefactService {
                 log.info("Voucher creado desde boleta Nubefact (serie={} numero={}, paymentId={})",
                         voucherReq.getSeries(), voucherReq.getNumero(), voucherReq.getPaymentId());
             } catch (Exception e) {
-                log.warn("No se pudo guardar el voucher de boleta: {}", e.getMessage());
+                log.error("Boleta {}-{} emitida en Nubefact pero no guardada", requestBody.getSerie(), numero, e);
             }
         } else {
             log.warn("Nubefact sendReceipt no retornó 2xx: {}", response != null ? response.getStatusCode() : "null");

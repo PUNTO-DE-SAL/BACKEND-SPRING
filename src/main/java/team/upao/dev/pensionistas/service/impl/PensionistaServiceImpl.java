@@ -1,5 +1,6 @@
 package team.upao.dev.pensionistas.service.impl;
 
+import team.upao.dev.common.utils.BusinessTime;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
@@ -41,7 +42,7 @@ public class PensionistaServiceImpl implements PensionistaService {
     public PensionistaResponseDto create(PensionistaRequestDto dto) {
         CustomerModel customer = customerService.findModelById(dto.getCustomerId());
         PensionistaModel model = mapper.toModel(dto);
-        model.setStartDate(LocalDate.now());
+        model.setStartDate(BusinessTime.today());
         model.setCustomer(customer);
 
         log.info("Creando pensionista: {}", customer.getName());
@@ -135,7 +136,7 @@ public class PensionistaServiceImpl implements PensionistaService {
         PensionistaConsumoModel consumo = PensionistaConsumoModel.builder()
                 .pensionista(pensionista)
                 .separacion(separacion)
-                .date(LocalDate.now())
+                .date(BusinessTime.today())
                 .priceApplied(pensionista.getPlanPricePerMeal())
                 .build();
 

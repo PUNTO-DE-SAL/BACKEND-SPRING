@@ -1,0 +1,42 @@
+package team.upao.dev.integration;
+
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import team.upao.dev.integrations.culqi.client.CulqiProvider;
+import team.upao.dev.integrations.nubefact.client.NubefactClient;
+
+import java.util.TimeZone;
+
+/**
+ * Levanta la aplicación completa contra un PostgreSQL desechable:
+ * TEST_DB_URL=jdbc:postgresql://localhost:5432/pds_test (más TEST_DB_USER y TEST_DB_PASSWORD).
+ * Las pruebas borran pedidos y pagos: el nombre de la base debe terminar en "_test".
+ */
+@EnabledIfEnvironmentVariable(named = "TEST_DB_URL", matches = "jdbc:postgresql://.+_test")
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
+        "jwt.secret.key=dGVzdC10ZXN0LXRlc3QtdGVzdC10ZXN0LXRlc3QtdGVzdC10ZXN0LXRlc3QtdGVzdA==",
+        "nubefact.api.url=http://localhost", "nubefact.api.token=test",
+        "factiliza.api.url=http://localhost", "factiliza.api.token=test",
+        "app.culqi.enabled=true", "app.culqi.public-key=test", "app.culqi.secret-key=test",
+        "app.culqi.rsa-public-key=test", "app.culqi.rsa-id=test",
+        "cloud.aws.credentials.s3.access-key=test", "cloud.aws.credentials.s3.secret-key=test",
+        "cloud.aws.region.static=us-east-1", "cloud.aws.s3.bucket-name=test"
+})
+abstract class PostgresTest {
+    @MockitoBean
+    protected CulqiProvider culqiProvider;
+    @MockitoBean
+    protected NubefactClient nubefactClient;
+
+    @DynamicPropertySource
+    static void database(DynamicPropertyRegistry registry) {
+        // Igual que main(): las columnas TIMESTAMP guardan UTC
+        TimeZone.setDefault(TimeZone.getTimeZone("UTC"));
+        registry.add("spring.datasource.url", () -> System.getenv("TEST_DB_URL"));
+        registry.add("spring.datasource.username", () -> System.getenv().getOrDefault("TEST_DB_USER", "postgres"));
+        registry.add("spring.datasource.password", () -> System.getenv().getOrDefault("TEST_DB_PASSWORD", ""));
+    }
+}

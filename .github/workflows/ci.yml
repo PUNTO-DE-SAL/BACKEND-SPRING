@@ -1,0 +1,43 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [dev, main]
+  push:
+    branches: [dev, main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verificar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:15.17-trixie
+        env:
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: pds_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v7
+      # Se prueba dentro de la etapa de compilación del Dockerfile, el mismo que usa Railway
+      - name: Compilar
+        run: docker build --target build -t pds-build .
+      - name: Pruebas
+        run: >-
+          docker run --rm --network host
+          -e TEST_DB_URL=jdbc:postgresql://localhost:5432/pds_test
+          -e TEST_DB_PASSWORD=test
+          pds-build mvn -B test

@@ -34,7 +34,7 @@ public class NubefactReceiptRequestDto {
     @JsonProperty("codigo_unico")
     private String codigoUnico;
     /** ID del pago en nuestra BD — se excluye del JSON enviado a Nubefact */
-    @com.fasterxml.jackson.annotation.JsonIgnore
+    @JsonProperty(access = JsonProperty.Access.WRITE_ONLY)
     private Long paymentId;
     @JsonProperty("sunat_transaction")
     @NotNull

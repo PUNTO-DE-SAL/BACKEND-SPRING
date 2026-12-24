@@ -15,6 +15,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import team.upao.dev.common.dto.PaginationRequestDto;
 import team.upao.dev.common.dto.PaginationResponseDto;
+import team.upao.dev.common.utils.AfterCommit;
 import team.upao.dev.common.utils.PaginationUtils;
 import team.upao.dev.exceptions.DuplicateResourceException;
 import team.upao.dev.exceptions.ResourceNotFoundException;
@@ -491,7 +492,7 @@ public class ProductServiceImpl implements ProductService {
                     .productName(product.getName())
                     .available(available)
                     .build();
-            messagingTemplate.convertAndSend("/topic/products", event);
+            AfterCommit.run(() -> messagingTemplate.convertAndSend("/topic/products", event));
         } catch (Exception e) {
             log.warn("No se pudo publicar evento WS de producto: {}", e.getMessage());
         }

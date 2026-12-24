@@ -5,6 +5,8 @@ import lombok.*;
 import team.upao.dev.auth.enums.TokenType;
 import team.upao.dev.users.model.UserModel;
 
+import java.time.Instant;
+
 @Getter @Setter
 @Builder
 @NoArgsConstructor @AllArgsConstructor
@@ -21,7 +23,7 @@ public class TokenModel {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
-    @Column(nullable = false, length = 300)
+    @Column(nullable = false, length = 500)
     private String token;
 
     @Enumerated(EnumType.STRING)
@@ -35,6 +37,13 @@ public class TokenModel {
     @Column(nullable = false, columnDefinition = "BOOLEAN DEFAULT FALSE")
     @Builder.Default
     private boolean expired = false;
+
+    /** Identifica el login (dispositivo) al que pertenece el token */
+    @Column(nullable = false, length = 36)
+    private String sessionId;
+
+    @Column(nullable = false)
+    private Instant expiresAt;
 
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "user_id", nullable = false)

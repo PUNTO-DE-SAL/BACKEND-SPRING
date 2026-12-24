@@ -1,5 +1,7 @@
 package team.upao.dev.users.service.impl;
 
+import org.springframework.security.crypto.password.PasswordEncoder;
+import team.upao.dev.auth.repository.ITokenRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
@@ -26,6 +28,8 @@ import java.util.List;
 public class UserServiceImpl implements UserService {
     private final IUserRepository userRepository;
     private final IUserMapper userMapper;
+    private final PasswordEncoder passwordEncoder;
+    private final ITokenRepository tokenRepository;
 
     private PersonByFullName parseCommaSeparatedFullName(String fullName) {
         if (fullName == null) return new PersonByFullName(null, null);
@@ -138,6 +142,7 @@ public class UserServiceImpl implements UserService {
             throw new DuplicateResourceException("Email already exists: " + userDto.getEmail());
         }
         UserModel userModel = userMapper.toModel(userDto);
+        userModel.setPassword(passwordEncoder.encode(userDto.getPassword()));
         UserModel saved = userRepository.save(userModel);
         return userMapper.toDto(saved);
     }
@@ -164,7 +169,9 @@ public class UserServiceImpl implements UserService {
         userModel.setUsername(user.getUsername());
         userModel.setRole(user.getRole());
         userModel.setIsActive(user.getIsActive());
-        userModel.setPassword(user.getPassword());
+        userModel.setPassword(passwordEncoder.encode(user.getPassword()));
+        // La contraseña cambió: se cierran todas las sesiones del usuario
+        tokenRepository.revokeOtherSessions(id, "");
 
         UserModel saved = userRepository.save(userModel);
         return userMapper.toDto(saved);

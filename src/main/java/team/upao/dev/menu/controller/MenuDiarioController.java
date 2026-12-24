@@ -28,6 +28,7 @@ public class MenuDiarioController {
     }
 
     @GetMapping("/hoy")
+    @PreAuthorize("hasAnyRole('MESERO','COCINERO','GERENTE','ADMINISTRADOR')")
     public ResponseEntity<List<MenuDiarioItemResponseDto>> findToday() {
         return ResponseEntity.ok(menuDiarioService.findToday());
     }
