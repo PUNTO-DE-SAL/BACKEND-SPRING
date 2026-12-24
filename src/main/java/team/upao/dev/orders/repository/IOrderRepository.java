@@ -22,6 +22,8 @@ public interface IOrderRepository extends JpaRepository<OrderModel, UUID> {
     Page<OrderModel> findAllByTableIdInAndOrderStatusIn(Pageable pageable, List<Long> tableIds, List<OrderStatus> orderStatuses);
     Optional<List<OrderModel>> findByTableIdIn(List<Long> tableIds);
     Page<OrderModel> findAllByTableIdAndOrderStatusNotIn(Pageable pageable, Long tableId, List<OrderStatus> excluded);
+    Page<OrderModel> findAllByTableNumberAndOrderStatusNotIn(Pageable pageable, String number, List<OrderStatus> excluded);
+    boolean existsByTableId(Long tableId);
     boolean existsByTableIdAndOrderStatusIn(Long tableId, List<OrderStatus> orderStatuses);
     boolean existsByTableIdAndIdNotAndOrderStatusIn(Long tableId, UUID id, List<OrderStatus> orderStatuses);
 

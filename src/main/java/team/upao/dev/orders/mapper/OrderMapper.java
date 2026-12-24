@@ -39,6 +39,7 @@ public class OrderMapper {
                 .totalItems(order.getTotalItems())
                 .totalPrice(order.getTotalPrice())
                 .tableId(order.getTable().getId())
+                .tableNumber(order.getTable().getNumber())
                 .createdAt(order.getCreatedAt())
                 .updatedAt(order.getUpdatedAt())
                 .paidAt(order.getPaidAt())

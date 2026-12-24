@@ -172,6 +172,9 @@ public class OrderServiceImpl implements OrderService {
     @Transactional
     public OrderResponseDto create(OrderRequestDto order) {
         TableModel table = tableService.findByIdForUpdate(order.getTableId());
+        if (!table.getIsActive()) {
+            throw new IllegalStateException("La mesa " + table.getNumber() + " ya no está en uso: elige otra");
+        }
         if (orderRepository.existsByTableIdAndOrderStatusIn(table.getId(), OrderStatus.OPEN)) {
             throw new IllegalStateException("La mesa " + table.getNumber()
                     + " ya tiene un pedido abierto: agrega los productos a ese pedido o cóbralo antes");
@@ -236,7 +239,7 @@ public class OrderServiceImpl implements OrderService {
 
         // Notificar en tiempo real
         publishOrderEvent("ORDER_CREATED", saved);
-        publishTableEvent("TABLE_STATUS_CHANGED", saved.getTable().getId(), TableStatus.OCCUPIED.name());
+        publishTableEvent(saved.getTable(), TableStatus.OCCUPIED);
 
         return orderMapper.toDto(saved);
     }
@@ -382,9 +385,19 @@ public class OrderServiceImpl implements OrderService {
         final Pageable pageable = PaginationUtils.getPageable(requestDto);
         final Page<OrderModel> entities = orderRepository.findAllByTableIdAndOrderStatusNotIn(
                 pageable, tableId, List.of(OrderStatus.CANCELLED));
-        final List<OrderResponseDto> orderDtos = orderMapper.toDto(entities.getContent());
+        return toPage(entities);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public PaginationResponseDto<OrderResponseDto> findAllByTableNumber(PaginationRequestDto requestDto, String number) {
+        return toPage(orderRepository.findAllByTableNumberAndOrderStatusNotIn(
+                PaginationUtils.getPageable(requestDto), number, List.of(OrderStatus.CANCELLED)));
+    }
+
+    private PaginationResponseDto<OrderResponseDto> toPage(Page<OrderModel> entities) {
         return new PaginationResponseDto<>(
-                orderDtos,
+                orderMapper.toDto(entities.getContent()),
                 entities.getTotalPages(),
                 entities.getTotalElements(),
                 entities.getSize(),
@@ -716,7 +729,7 @@ public class OrderServiceImpl implements OrderService {
         Long tableId = saved.getTable().getId();
         tableService.findByIdForUpdate(tableId);
         tableService.changeStatus(tableId, TableStatus.OCCUPIED);
-        publishTableEvent("TABLE_STATUS_CHANGED", tableId, TableStatus.OCCUPIED.name());
+        publishTableEvent(saved.getTable(), TableStatus.OCCUPIED);
     }
 
     /** Libera la mesa salvo que la ocupe otro pedido abierto. */
@@ -726,7 +739,7 @@ public class OrderServiceImpl implements OrderService {
         if (orderRepository.existsByTableIdAndIdNotAndOrderStatusIn(tableId, order.getId(), OrderStatus.OPEN)) return;
 
         tableService.changeStatus(tableId, TableStatus.AVAILABLE);
-        publishTableEvent("TABLE_STATUS_CHANGED", tableId, TableStatus.AVAILABLE.name());
+        publishTableEvent(order.getTable(), TableStatus.AVAILABLE);
     }
 
     @Override
@@ -759,6 +772,7 @@ public class OrderServiceImpl implements OrderService {
                     .type(type)
                     .orderId(order.getId() != null ? order.getId().toString() : null)
                     .tableId(order.getTable() != null ? order.getTable().getId().intValue() : null)
+                    .tableNumber(order.getTable() != null ? order.getTable().getNumber() : null)
                     .orderStatus(order.getOrderStatus() != null ? order.getOrderStatus().name() : null)
                     .build();
             // Tras el commit: quien reciba el aviso ya puede leer los datos nuevos
@@ -769,18 +783,19 @@ public class OrderServiceImpl implements OrderService {
         }
     }
 
-    private void publishTableEvent(String type, Long tableId, String status) {
+    private void publishTableEvent(TableModel table, TableStatus status) {
         try {
             WsTableEvent event = WsTableEvent.builder()
-                    .type(type)
-                    .tableId(tableId)
-                    .tableStatus(status)
+                    .type("TABLE_STATUS_CHANGED")
+                    .tableId(table.getId())
+                    .tableNumber(table.getNumber())
+                    .tableStatus(status.name())
                     .build();
             // Tras el commit: quien reciba el aviso ya puede leer los datos nuevos
             AfterCommit.run(() -> messagingTemplate.convertAndSend("/topic/tables", event));
-            log.debug("WS published {} for table {}", type, tableId);
+            log.debug("WS published {} for table {}", status, table.getId());
         } catch (Exception e) {
-            log.warn("No se pudo publicar evento WS {}: {}", type, e.getMessage());
+            log.warn("No se pudo publicar el estado de la mesa: {}", e.getMessage());
         }
     }
 }

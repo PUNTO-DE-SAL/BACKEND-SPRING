@@ -24,6 +24,7 @@ public interface OrderService {
     OrderResponseDto findById(UUID id);
     List<OrderResponseDto> findByTableIds(List<Long> tableId);
     PaginationResponseDto<OrderResponseDto> findAllByTableId(PaginationRequestDto requestDto, Long tableId);
+    PaginationResponseDto<OrderResponseDto> findAllByTableNumber(PaginationRequestDto requestDto, String number);
     OrderModel findModelById(UUID id);
     OrderModel findModelByOrderIdInPayment(UUID id);
 

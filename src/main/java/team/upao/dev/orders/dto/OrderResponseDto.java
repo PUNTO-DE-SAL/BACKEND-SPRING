@@ -25,6 +25,8 @@ public class OrderResponseDto {
     @NotNull
     private Long tableId;
 
+    private String tableNumber;
+
     private Integer totalItems;
 
     private Double totalPrice;

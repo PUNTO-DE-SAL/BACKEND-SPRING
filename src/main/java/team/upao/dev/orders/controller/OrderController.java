@@ -66,6 +66,12 @@ public class OrderController {
         return ResponseEntity.ok(orderService.findAllByTableId(requestDto, tableId));
     }
 
+    @GetMapping("/by-table-number/{number}")
+    public ResponseEntity<PaginationResponseDto<OrderResponseDto>> findByTableNumber(@ModelAttribute @Valid PaginationRequestDto requestDto,
+                                                                                     @PathVariable String number) {
+        return ResponseEntity.ok(orderService.findAllByTableNumber(requestDto, number));
+    }
+
     @PostMapping("/tables")
     public ResponseEntity<List<OrderResponseDto>> findByTableIds(@RequestBody Long[] tableIds) {
         List<Long> ids = List.of(tableIds);

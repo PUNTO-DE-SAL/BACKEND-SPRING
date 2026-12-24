@@ -23,6 +23,7 @@ public class WsOrderEvent {
 
     private String orderId;
     private Integer tableId;
+    private String tableNumber;
     private String orderStatus;
 
     @Builder.Default
