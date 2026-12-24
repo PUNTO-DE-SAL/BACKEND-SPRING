@@ -1,11 +1,17 @@
 package team.upao.dev.exceptions;
 
 
+import team.upao.dev.integrations.factiliza.exception.FactilizaClientException;
 import lombok.*;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DataAccessException;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.core.AuthenticationException;
 import org.springframework.validation.FieldError;
+import org.springframework.web.ErrorResponse;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
@@ -18,6 +24,7 @@ import software.amazon.awssdk.services.s3.model.S3Exception;
 import java.time.LocalDateTime;
 import java.util.*;
 
+@Slf4j
 @RestControllerAdvice
 public class GlobalExceptionHandler {
 
@@ -38,14 +45,24 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(RuntimeException.class)
     public ResponseEntity<ApiError> handlerRuntimeException(RuntimeException ex, WebRequest request) {
-        // Recordar cambiar el mensaje de error para no ser espécifico
-        // return buildResponseEntity(new ApiError(HttpStatus.INTERNAL_SERVER_ERROR, "Error inesperado en el servidor.", request.getDescription(false)));
-        return buildResponseEntity(new ApiError(HttpStatus.INTERNAL_SERVER_ERROR, ex.getMessage(), request.getDescription(false)));
+        return unexpected(ex, request);
     }
 
     @ExceptionHandler(DataAccessException.class)
     public ResponseEntity<ApiError> handleDatabaseException(DataAccessException ex, WebRequest request) {
-        return buildResponseEntity(new ApiError(HttpStatus.INTERNAL_SERVER_ERROR, "Error de base de datos: " + ex.getMessage(), request.getDescription(false)));
+        return unexpected(ex, request);
+    }
+
+    @ExceptionHandler(FactilizaClientException.class)
+    public ResponseEntity<ApiError> handleFactiliza(FactilizaClientException ex, WebRequest request) {
+        log.warn("Factiliza respondió con error: {}", ex.getMessage());
+        return buildResponseEntity(new ApiError(HttpStatus.BAD_GATEWAY, "No se pudo consultar el documento", request.getDescription(false)));
+    }
+
+    @ExceptionHandler(DataIntegrityViolationException.class)
+    public ResponseEntity<ApiError> handleDataIntegrity(DataIntegrityViolationException ex, WebRequest request) {
+        log.warn("Conflicto de integridad en {}: {}", request.getDescription(false), ex.getMostSpecificCause().getMessage());
+        return buildResponseEntity(new ApiError(HttpStatus.CONFLICT, "El registro ya existe o está siendo usado por otro", request.getDescription(false)));
     }
 
     @ExceptionHandler(MethodArgumentNotValidException.class)
@@ -80,12 +97,38 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(Exception.class)
     public ResponseEntity<ApiError> handleGenericException(Exception ex, WebRequest request) {
-        return buildResponseEntity(new ApiError(HttpStatus.INTERNAL_SERVER_ERROR, "Error interno: " + ex.getMessage(), request.getDescription(false)));
+        // Errores propios de Spring MVC (método no soportado, parámetro faltante...) traen su código HTTP
+        if (ex instanceof ErrorResponse springError) {
+            HttpStatus status = HttpStatus.valueOf(springError.getStatusCode().value());
+            return buildResponseEntity(new ApiError(status, springError.getBody().getDetail(), request.getDescription(false)));
+        }
+        return unexpected(ex, request);
     }
 
     @ExceptionHandler(S3Exception.class)
     public ResponseEntity<ApiError> handleS3Exception(S3Exception ex, WebRequest request) {
-        return buildResponseEntity(new ApiError(HttpStatus.INTERNAL_SERVER_ERROR, ex.getMessage(), request.getDescription(false)));
+        return unexpected(ex, request);
+    }
+
+    @ExceptionHandler(AccessDeniedException.class)
+    public ResponseEntity<ApiError> handleAccessDenied(AccessDeniedException ex, WebRequest request) {
+        return buildResponseEntity(new ApiError(HttpStatus.FORBIDDEN, "No tienes permiso para realizar esta acción", request.getDescription(false)));
+    }
+
+    @ExceptionHandler(AuthenticationException.class)
+    public ResponseEntity<ApiError> handleAuthentication(AuthenticationException ex, WebRequest request) {
+        return buildResponseEntity(new ApiError(HttpStatus.UNAUTHORIZED, "Sesión no válida o expirada", request.getDescription(false)));
+    }
+
+    @ExceptionHandler(IllegalStateException.class)
+    public ResponseEntity<ApiError> handleIllegalState(IllegalStateException ex, WebRequest request) {
+        return buildResponseEntity(new ApiError(HttpStatus.CONFLICT, ex.getMessage(), request.getDescription(false)));
+    }
+
+    /** Registra el detalle en el log y no lo expone al cliente. */
+    private ResponseEntity<ApiError> unexpected(Exception ex, WebRequest request) {
+        log.error("Error no controlado en {}", request.getDescription(false), ex);
+        return buildResponseEntity(new ApiError(HttpStatus.INTERNAL_SERVER_ERROR, "Error inesperado en el servidor", request.getDescription(false)));
     }
 
     private String buildHttpMessageNotReadableMessage(HttpMessageNotReadableException ex) {

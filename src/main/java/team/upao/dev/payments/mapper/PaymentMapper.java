@@ -1,7 +1,7 @@
 package team.upao.dev.payments.mapper;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
@@ -16,7 +16,6 @@ import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
-import java.util.UUID;
 
 @Slf4j
 @Component
@@ -66,7 +65,6 @@ public class PaymentMapper {
         Integer amount = asInteger(map.get("amount"));
         String currencyCode = asString(map.get("currency_code"));
         String description = asString(map.get("description"));
-        String orderNumber = asString(map.get("order_number"));
         String state = asString(map.get("state"));
         String qr = asString(map.get("qr"));
         String urlPe = asString(map.get("url_pe"));
@@ -100,7 +98,6 @@ public class PaymentMapper {
                 .amount(amount)
                 .currencyCode(currencyCode != null ? currencyCode : "PEN")
                 .description(description != null ? description : "")
-                .orderId(UUID.fromString(orderNumber))
                 .customerId(metadata != null ? metadata.getCustomerId() : null)
                 .paymentType(PaymentType.MOBILE_WALLET)
                 .state(state != null ? state : "pending")
@@ -125,7 +122,7 @@ public class PaymentMapper {
                 .currencyCode(paymentModel.getCurrencyCode())
                 .description(paymentModel.getDescription())
                 .order(orderMapper.toDto(paymentModel.getOrder()))
-                .customer(customerMapper.toDto(paymentModel.getCustomer()))
+                .customer(paymentModel.getCustomer() != null ? customerMapper.toDto(paymentModel.getCustomer()) : null)
                 .paymentType(paymentModel.getPaymentType())
                 .state(paymentModel.getState())
                 .totalFee(paymentModel.getTotalFee())
@@ -147,28 +144,5 @@ public class PaymentMapper {
         return paymentModels.stream()
                 .map(this::toDto)
                 .toList();
-    }
-
-    public PaymentModel toModel(PaymentRequestDto paymentRequestDto) {
-        return PaymentModel.builder()
-                .provider(paymentRequestDto.getProvider())
-                .externalId(paymentRequestDto.getExternalId())
-                .amount(paymentRequestDto.getAmount())
-                .currencyCode(paymentRequestDto.getCurrencyCode())
-                .description(paymentRequestDto.getDescription())
-                .order(null)
-                .customer(null)
-                .paymentType(paymentRequestDto.getPaymentType())
-                .state(paymentRequestDto.getState())
-                .totalFee(paymentRequestDto.getTotalFee())
-                .netAmount(paymentRequestDto.getNetAmount())
-                .qr(paymentRequestDto.getQr())
-                .urlPe(paymentRequestDto.getUrlPe())
-                .creationDate(paymentRequestDto.getCreationDate())
-                .updatedAt(paymentRequestDto.getUpdatedAt())
-                .expirationDate(paymentRequestDto.getExpirationDate())
-                .paidAt(paymentRequestDto.getPaidAt())
-                .rawResponse(paymentRequestDto.getRawResponse())
-                .build();
     }
 }

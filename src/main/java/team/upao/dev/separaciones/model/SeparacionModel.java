@@ -1,5 +1,6 @@
 package team.upao.dev.separaciones.model;
 
+import team.upao.dev.common.utils.BusinessTime;
 import jakarta.persistence.*;
 import lombok.*;
 import org.springframework.data.annotation.CreatedDate;
@@ -35,7 +36,7 @@ public class SeparacionModel {
 
     @Column(nullable = false)
     @Builder.Default
-    private LocalDate date = LocalDate.now();
+    private LocalDate date = BusinessTime.today();
 
     @ManyToOne(fetch = FetchType.EAGER)
     @JoinColumn(name = "pensionista_id")

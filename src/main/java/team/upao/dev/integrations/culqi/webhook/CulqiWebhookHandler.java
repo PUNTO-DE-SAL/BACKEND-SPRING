@@ -1,7 +1,7 @@
 package team.upao.dev.integrations.culqi.webhook;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -58,7 +58,7 @@ public class CulqiWebhookHandler {
         if (looksLikeJson(trimmed)) {
             try {
                 return objectMapper.readValue(trimmed, Object.class);
-            } catch (JsonProcessingException e) {
+            } catch (JacksonException e) {
                 log.warn("No se pudo parsear body JSON directamente, intentar heurística: {}", e.getMessage());
             }
         }

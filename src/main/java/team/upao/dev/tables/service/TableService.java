@@ -9,6 +9,8 @@ import team.upao.dev.tables.model.TableModel;
 public interface TableService {
     PaginationResponseDto<TableModel> findAll(PaginationRequestDto requestDto, TableStatus status);
     TableModel findById(Long id);
+    /** Mesa bloqueada hasta el fin de la transacción en curso. */
+    TableModel findByIdForUpdate(Long id);
     TableModel findByNumber(String number);
     Boolean existsByNumber(String number);
     TableModel create(TableDto table);

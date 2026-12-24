@@ -1,5 +1,6 @@
 package team.upao.dev.separaciones.service.impl;
 
+import team.upao.dev.common.utils.BusinessTime;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -87,7 +88,7 @@ public class SeparacionServiceImpl implements SeparacionService {
     @Transactional
     public SeparacionResponseDto create(SeparacionRequestDto dto) {
         SeparacionModel separacion = SeparacionModel.builder()
-                .date(LocalDate.now())
+                .date(BusinessTime.today())
                 .notes(dto.getNotes())
                 .build();
 
@@ -150,7 +151,7 @@ public class SeparacionServiceImpl implements SeparacionService {
     }
 
     private void reservePortions(List<SeparacionItemRequestDto> items) {
-        LocalDate today = LocalDate.now();
+        LocalDate today = BusinessTime.today();
         for (SeparacionItemRequestDto item : items) {
             menuDiarioItemRepository
                     .findByProductIdAndDate(item.getProductId(), today)
@@ -162,7 +163,7 @@ public class SeparacionServiceImpl implements SeparacionService {
     }
 
     private void releasePortions(List<SeparacionItemModel> items) {
-        LocalDate today = LocalDate.now();
+        LocalDate today = BusinessTime.today();
         for (SeparacionItemModel item : items) {
             menuDiarioItemRepository
                     .findByProductIdAndDate(item.getProduct().getId(), today)
@@ -191,7 +192,7 @@ public class SeparacionServiceImpl implements SeparacionService {
     @Override
     @Transactional(readOnly = true)
     public List<SeparacionResponseDto> findToday() {
-        return findByDate(LocalDate.now());
+        return findByDate(BusinessTime.today());
     }
 
     // ── Status change ─────────────────────────────────────────────────

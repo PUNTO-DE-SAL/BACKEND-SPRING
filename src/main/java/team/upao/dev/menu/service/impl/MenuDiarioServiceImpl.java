@@ -1,5 +1,6 @@
 package team.upao.dev.menu.service.impl;
 
+import team.upao.dev.common.utils.BusinessTime;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -29,7 +30,7 @@ public class MenuDiarioServiceImpl implements MenuDiarioService {
     @Override
     @Transactional
     public List<MenuDiarioItemResponseDto> saveForToday(List<MenuDiarioItemRequestDto> items) {
-        LocalDate today = LocalDate.now();
+        LocalDate today = BusinessTime.today();
 
         List<MenuDiarioItemModel> saved = items.stream().map(dto -> {
             ProductModel product = productService.findModelById(dto.getProductId());
@@ -53,7 +54,7 @@ public class MenuDiarioServiceImpl implements MenuDiarioService {
     @Override
     @Transactional(readOnly = true)
     public List<MenuDiarioItemResponseDto> findToday() {
-        return findByDate(LocalDate.now());
+        return findByDate(BusinessTime.today());
     }
 
     @Override

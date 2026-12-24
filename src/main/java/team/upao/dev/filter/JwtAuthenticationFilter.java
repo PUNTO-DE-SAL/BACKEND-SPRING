@@ -1,8 +1,5 @@
 package team.upao.dev.filter;
 
-import io.jsonwebtoken.ClaimJwtException;
-import io.jsonwebtoken.ExpiredJwtException;
-import io.jsonwebtoken.JwtException;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -10,89 +7,36 @@ import jakarta.servlet.http.HttpServletResponse;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpHeaders;
 import org.springframework.lang.NonNull;
-import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
-import org.springframework.security.core.userdetails.UserDetails;
-import org.springframework.security.core.userdetails.UserDetailsService;
 import org.springframework.security.web.authentication.WebAuthenticationDetailsSource;
 import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
-import team.upao.dev.auth.jwt.JwtService;
-import team.upao.dev.auth.model.TokenModel;
-import team.upao.dev.auth.repository.ITokenRepository;
+import team.upao.dev.auth.jwt.TokenAuthenticator;
 
 import java.io.IOException;
 
+/**
+ * Autentica la petición si trae un access token válido. Si no lo trae, la deja
+ * continuar sin autenticar: las rutas protegidas responden 401, que es la señal
+ * que el frontend usa para renovar el token.
+ */
 @Component
 @RequiredArgsConstructor
 public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
-    private final JwtService jwtService;
-    private final UserDetailsService userDetailsService;
-    private final ITokenRepository tokenRepository;
+    private final TokenAuthenticator tokenAuthenticator;
 
     @Override
-    protected void doFilterInternal(HttpServletRequest request,
-                                    HttpServletResponse response,
-                                    FilterChain filterChain) throws ServletException, IOException {
-        try {
-            final String authHeader = request.getHeader(HttpHeaders.AUTHORIZATION);
-            final String jwt;
-            final String username;
-
-            if (authHeader == null || !authHeader.startsWith("Bearer ")) {
-                filterChain.doFilter(request, response);
-                return;
-            }
-
-            jwt = getJwtFromRequest(request);
-
-            TokenModel token = tokenRepository.findByToken(jwt)
-                    .orElseThrow(() -> new IllegalArgumentException("Token not found"));
-
-            if(!jwtService.isValidToken(jwt) || jwtService.isRefreshToken(jwt)
-                    || token.isRevoked() || token.isExpired()) {
-                filterChain.doFilter(request, response);
-                return;
-            }
-
-            username = jwtService.extractUsernameFromToken(jwt);
-
-            if(username != null && SecurityContextHolder.getContext().getAuthentication() == null) {
-                UserDetails userDetails = userDetailsService.loadUserByUsername(username);
-
-                if(jwtService.validateTokenForUser(jwt, userDetails)) {
-                    UsernamePasswordAuthenticationToken authToken =
-                            new UsernamePasswordAuthenticationToken(
-                                    userDetails,
-                                    null,
-                                    userDetails.getAuthorities()
-                            );
-                    authToken.setDetails(
-                            new WebAuthenticationDetailsSource().buildDetails(request)
-                    );
-                    SecurityContextHolder.getContext().setAuthentication(authToken);
-                }
-            }
-            filterChain.doFilter(request, response);
-        } catch (ExpiredJwtException e) {
-            response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
-            response.setContentType("application/json");
-            response.getWriter().write("{\"message\": \"El token ha expirado. Por favor, vuelve a iniciar sesión.\"}");
-        } catch (ClaimJwtException e) {
-            response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
-            response.setContentType("application/json");
-            response.getWriter().write("{\"message\": \"Token con claims inválidos.\"}");
-        } catch (JwtException | IllegalArgumentException e) {
-            response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
-            response.setContentType("application/json");
-            response.getWriter().write("{\"message\": \"Token inválido o no autorizado.\"}");
+    protected void doFilterInternal(@NonNull HttpServletRequest request,
+                                    @NonNull HttpServletResponse response,
+                                    @NonNull FilterChain filterChain) throws ServletException, IOException {
+        if (SecurityContextHolder.getContext().getAuthentication() == null) {
+            tokenAuthenticator.authenticate(request.getHeader(HttpHeaders.AUTHORIZATION))
+                    .ifPresent(authentication -> {
+                        authentication.setDetails(new WebAuthenticationDetailsSource().buildDetails(request));
+                        SecurityContextHolder.getContext().setAuthentication(authentication);
+                    });
         }
-    }
-
-    private String getJwtFromRequest(HttpServletRequest request) {
-        final String authHeader = request.getHeader("Authorization");
-        // Bearer <token>
-        return authHeader.substring(7);
+        filterChain.doFilter(request, response);
     }
 }

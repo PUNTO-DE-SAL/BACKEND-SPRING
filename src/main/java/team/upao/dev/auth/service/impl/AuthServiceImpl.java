@@ -4,6 +4,7 @@ import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.security.authentication.AuthenticationManager;
+import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -32,7 +33,7 @@ import team.upao.dev.users.model.UserModel;
 import team.upao.dev.users.service.UserService;
 
 import java.time.Instant;
-import java.util.List;
+import java.util.UUID;
 
 @Slf4j
 @Service
@@ -64,8 +65,11 @@ public class AuthServiceImpl implements AuthService {
             userModel.setLastLogin(Instant.now());
             TokensResponseDto tokens = jwtService.generateToken(authentication);
 
-            revokeAllUserTokens(userModel);
-            saveUserToken(userModel, tokens.accessToken());
+            // Cada login es una sesión propia: no cierra las de otros equipos
+            String sessionId = UUID.randomUUID().toString();
+            tokenRepository.deleteExpired(userModel.getId(), Instant.now());
+            saveToken(userModel, tokens.accessToken(), TokenType.BEARER, sessionId);
+            saveToken(userModel, tokens.refreshToken(), TokenType.REFRESH, sessionId);
 
             UserResponseDto user = buildUserResponseDto(userModel);
 
@@ -159,48 +163,36 @@ public class AuthServiceImpl implements AuthService {
         return new AuthResponseDto(user, tokens);
     }
 
-    private void saveUserToken(UserModel user, String jwtToken) {
-        TokenModel token = TokenModel.builder()
+    private void saveToken(UserModel user, String jwt, TokenType type, String sessionId) {
+        tokenRepository.save(TokenModel.builder()
                 .user(user)
-                .token(jwtToken)
-                .tokenType(TokenType.BEARER)
-                .expired(false)
-                .revoked(false)
-                .build();
-        tokenRepository.save(token);
+                .token(jwt)
+                .tokenType(type)
+                .sessionId(sessionId)
+                .expiresAt(jwtService.getExpiration(jwt).toInstant())
+                .build());
     }
 
-    private void revokeAllUserTokens(UserModel user) {
-        final List<TokenModel> tokens = tokenRepository.findAllByUser(user);
-        if (tokens.isEmpty()) {
-            return;
-        }
-        tokens.forEach(token -> {
-            token.setExpired(true);
-            token.setRevoked(true);
-        });
-        tokenRepository.saveAll(tokens);
-    }
-
+    @Override
+    @Transactional
     public TokensResponseDto refreshToken(@Valid RefreshTokenRequestDto token) {
         String refreshToken = token.getRefreshToken();
 
-        if (!jwtService.isRefreshToken(refreshToken)) {
-            throw new IllegalArgumentException("Invalid refresh token");
+        TokenModel stored = jwtService.isRefreshToken(refreshToken)
+                ? tokenRepository.findByToken(refreshToken).orElse(null)
+                : null;
+        if (stored == null || stored.isRevoked() || stored.isExpired() || !stored.getUser().isEnabled()) {
+            throw new BadCredentialsException("Sesión no válida o expirada");
         }
 
-        String username = jwtService.extractUsername(refreshToken);
-        UserModel user = userService.findModelByUsername(username);
+        UserModel user = stored.getUser();
+        String accessToken = jwtService.generateAccessToken(
+                new UsernamePasswordAuthenticationToken(user, null, user.getAuthorities()));
 
-        UsernamePasswordAuthenticationToken auth =
-                new UsernamePasswordAuthenticationToken(
-                        user,
-                        null,
-                        user.getAuthorities());
-
-        String accessToken = jwtService.generateAccessToken(auth);
-        this.revokeAllUserTokens(user);
-        this.saveUserToken(user, accessToken);
+        // El access token anterior no se revoca: vence solo en minutos y puede haber
+        // peticiones en curso (u otra pestaña) que todavía lo usan.
+        tokenRepository.deleteExpired(user.getId(), Instant.now());
+        saveToken(user, accessToken, TokenType.BEARER, stored.getSessionId());
         return new TokensResponseDto(accessToken, refreshToken);
     }
 }

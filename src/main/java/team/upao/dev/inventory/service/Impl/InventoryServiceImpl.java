@@ -308,16 +308,9 @@ public class InventoryServiceImpl implements InventoryService {
             quantity, unit.getSymbol(),
             quantityInInventoryUnit, inventory.getUnitOfMeasure().getSymbol());
         
-        //Validar stock suficiente
-        validationService.validateSufficientStock(inventory, quantity, unit);
-        
-        // ✅ Restar cantidad
-        BigDecimal newQuantity = inventory.getQuantity().subtract(quantityInInventoryUnit);
-        inventory.setQuantity(newQuantity);
-        inventoryRepository.save(inventory);
-        
-        log.info("Stock deducido: {} → Stock restante: {} {}", 
-            inventory.getName(), newQuantity, inventory.getUnitOfMeasure().getSymbol());
+        if (inventoryRepository.deductQuantity(inventoryId, quantityInInventoryUnit) == 0) {
+            throw new IllegalArgumentException("Stock insuficiente de " + inventory.getName());
+        }
     }
 
     @Override
@@ -350,13 +343,7 @@ public class InventoryServiceImpl implements InventoryService {
             quantity, unit.getSymbol(),
             quantityInInventoryUnit, inventory.getUnitOfMeasure().getSymbol());
         
-        // Sumar cantidad (restaurar)
-        BigDecimal newQuantity = inventory.getQuantity().add(quantityInInventoryUnit);
-        inventory.setQuantity(newQuantity);
-        inventoryRepository.save(inventory);
-        
-        log.info("Stock restaurado: {} → Stock actual: {} {}", 
-            inventory.getName(), newQuantity, inventory.getUnitOfMeasure().getSymbol());
+        inventoryRepository.addQuantity(inventoryId, quantityInInventoryUnit);
     }
 
     @Override

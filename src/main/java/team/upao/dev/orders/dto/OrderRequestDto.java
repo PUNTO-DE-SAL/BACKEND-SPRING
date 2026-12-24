@@ -1,5 +1,7 @@
 package team.upao.dev.orders.dto;
 
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotEmpty;
 import jakarta.validation.constraints.NotNull;
 import lombok.*;
 import team.upao.dev.orders.enums.OrderStatus;
@@ -12,6 +14,7 @@ import java.util.List;
 @NoArgsConstructor
 @AllArgsConstructor
 public class OrderRequestDto {
+    /** Ignorado: el estado solo cambia con PATCH /orders/status */
     private OrderStatus orderStatus;
 
     private String comment;
@@ -19,7 +22,8 @@ public class OrderRequestDto {
     @NotNull
     private Long tableId;
 
-    @NotNull
+    @Valid
+    @NotEmpty(message = "El pedido debe tener al menos un producto")
     private List<ProductOrderRequestDto> productOrders;
 
     @NotNull

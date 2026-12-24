@@ -1,7 +1,7 @@
 package team.upao.dev.integrations.nubefact.mapper;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 import team.upao.dev.integrations.nubefact.dto.NubefactInvoiceRequestDto;
@@ -110,7 +110,7 @@ public class NubefactVoucherMapper {
     private String getTextOrEmpty(JsonNode node, String fieldName) {
         JsonNode field = node.path(fieldName);
         if (!field.isMissingNode() && !field.isNull()) {
-            String text = field.asText("");
+            String text = field.asString("");
             return text != null ? text : "";
         }
         return "";
