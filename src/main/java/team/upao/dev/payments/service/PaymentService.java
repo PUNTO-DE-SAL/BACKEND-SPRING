@@ -36,7 +36,7 @@ public interface PaymentService {
     PaymentResponseDto findById(Long id);
     PaymentModel findModelById(Long id);
     Optional<PaymentResponseDto> findByOrderId(UUID orderId);
-    PaginationResponseDto<PaymentResponseDto> findAll(PaginationRequestDto paginationRequestDto, String status, PaymentType paymentType);
+    PaginationResponseDto<PaymentResponseDto> findAll(PaginationRequestDto paginationRequestDto, String status, PaymentType paymentType, boolean withoutVoucher);
     PaymentResponseDto update(Long id, PaymentRequestDto paymentResponseDto);
     String delete(Long id);
 }

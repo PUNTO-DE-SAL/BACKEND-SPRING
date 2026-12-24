@@ -11,6 +11,11 @@ import team.upao.dev.common.dto.PaginationResponseDto;
 import team.upao.dev.common.utils.AfterCommit;
 import team.upao.dev.common.utils.PaginationUtils;
 import team.upao.dev.customers.model.CustomerModel;
+import java.util.Map;
+import java.util.function.Function;
+import java.util.stream.Collectors;
+import team.upao.dev.payments.dto.PaymentVoucherDto;
+import team.upao.dev.vouchers.model.VoucherModel;
 import team.upao.dev.customers.service.CustomerService;
 import team.upao.dev.exceptions.ResourceNotFoundException;
 import team.upao.dev.integrations.culqi.client.CulqiProvider;
@@ -24,6 +29,7 @@ import team.upao.dev.payments.mapper.PaymentMapper;
 import team.upao.dev.payments.model.PaymentModel;
 import team.upao.dev.payments.repository.IPaymentRepository;
 import team.upao.dev.payments.service.PaymentService;
+import team.upao.dev.vouchers.repository.IVoucherRepository;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
@@ -41,6 +47,7 @@ public class PaymentServiceImpl implements PaymentService {
     private final CustomerService customerService;
     private final IPaymentRepository paymentRepository;
     private final PaymentMapper paymentMapper;
+    private final IVoucherRepository voucherRepository;
 
     private final CulqiProvider culqiProvider;
 
@@ -223,7 +230,7 @@ public class PaymentServiceImpl implements PaymentService {
     public PaymentResponseDto findById(Long id) {
         PaymentModel paymentModel = paymentRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Payment not found with id: " + id));
-        return paymentMapper.toDto(paymentModel);
+        return withVouchers(List.of(paymentMapper.toDto(paymentModel))).getFirst();
     }
 
     @Override
@@ -236,26 +243,27 @@ public class PaymentServiceImpl implements PaymentService {
     @Transactional(readOnly = true)
     public Optional<PaymentResponseDto> findByOrderId(UUID orderId) {
         return paymentRepository.findByOrderId(orderId)
-                .map(paymentMapper::toDto);
+                .map(payment -> withVouchers(List.of(paymentMapper.toDto(payment))).getFirst());
+    }
+
+    private List<PaymentResponseDto> withVouchers(List<PaymentResponseDto> payments) {
+        if (payments.isEmpty()) return payments;
+        Map<Long, VoucherModel> latest = voucherRepository.findLatestByPaymentIds(payments.stream().map(PaymentResponseDto::getId).toList())
+                .stream().collect(Collectors.toMap(voucher -> voucher.getPaymentModel().getId(), Function.identity()));
+        payments.forEach(payment -> {
+            VoucherModel voucher = latest.get(payment.getId());
+            if (voucher != null) payment.setVoucher(PaymentVoucherDto.of(voucher));
+        });
+        return payments;
     }
 
     @Override
     @Transactional(readOnly = true)
-    public PaginationResponseDto<PaymentResponseDto> findAll(PaginationRequestDto paginationRequestDto, String status, PaymentType paymentType) {
+    public PaginationResponseDto<PaymentResponseDto> findAll(PaginationRequestDto paginationRequestDto, String status, PaymentType paymentType, boolean withoutVoucher) {
         final Pageable pageable = PaginationUtils.getPageable(paginationRequestDto);
-        final Page<PaymentModel> entities;
+        final Page<PaymentModel> entities = paymentRepository.search(status, paymentType, withoutVoucher, pageable);
 
-        if (status != null && paymentType != null) {
-            entities = paymentRepository.findAllByStateAndPaymentType(pageable, status, paymentType);
-        } else if (status != null) {
-            entities = paymentRepository.findAllByState(pageable, status);
-        } else if (paymentType != null) {
-            entities = paymentRepository.findAllByPaymentType(pageable, paymentType);
-        } else {
-            entities = paymentRepository.findAll(pageable);
-        }
-
-        final List<PaymentResponseDto> dtos = paymentMapper.toDto(entities.getContent());
+        final List<PaymentResponseDto> dtos = withVouchers(paymentMapper.toDto(entities.getContent()));
         return PaginationResponseDto.<PaymentResponseDto>builder()
                 .content(dtos)
                 .totalPages(entities.getTotalPages())
@@ -280,6 +288,9 @@ public class PaymentServiceImpl implements PaymentService {
     public String delete(Long id) {
         PaymentModel payment = findModelById(id);
         OrderModel order = orderService.findModelByIdForUpdate(payment.getOrder().getId());
+        if (voucherRepository.existsActiveByPaymentId(id)) {
+            throw new IllegalStateException("El pago tiene un comprobante vigente: anúlalo antes de eliminar el pago");
+        }
         paymentRepository.delete(payment);
         // Sin su pago, el pedido vuelve a quedar por cobrar
         if (PAID.equalsIgnoreCase(payment.getState()) && order.getOrderStatus() == OrderStatus.PAID) {

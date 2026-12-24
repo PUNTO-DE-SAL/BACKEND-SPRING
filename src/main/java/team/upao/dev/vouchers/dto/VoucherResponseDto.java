@@ -5,6 +5,7 @@ import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
 import lombok.NoArgsConstructor;
+import team.upao.dev.vouchers.enums.VoucherStatus;
 import team.upao.dev.vouchers.enums.VoucherType;
 
 import java.time.Instant;
@@ -18,6 +19,12 @@ public class VoucherResponseDto {
     private String  series;
     private String  number;
     private VoucherType voucherType;
+    private VoucherStatus status;
+    /** Lo que respondió SUNAT si no lo aceptó */
+    private String  sunatMessage;
+    private String  voidReason;
+    private String  customerDocument;
+    private String  customerName;
 
     @JsonFormat(shape = JsonFormat.Shape.STRING, pattern = "yyyy-MM-dd'T'HH:mm:ss'Z'", timezone = "UTC")
     private Instant issuedAt;
@@ -31,6 +38,7 @@ public class VoucherResponseDto {
 
     private String  pdfUrl;
     private String  xmlUrl;
+    private String  cdrUrl;
     private String  qrCodeString;
 
     /** ID del pago asociado (null si aún no está asociado) */

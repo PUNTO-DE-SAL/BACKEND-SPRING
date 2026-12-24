@@ -20,7 +20,15 @@ public interface IPaymentRepository extends JpaRepository<PaymentModel, Long> {
     @Query("SELECT p.order.id FROM PaymentModel p WHERE p.externalId = :externalId")
     Optional<UUID> findOrderIdByExternalId(@Param("externalId") String externalId);
 
-    Page<PaymentModel> findAllByState(Pageable pageable, String state);
-    Page<PaymentModel> findAllByPaymentType(Pageable pageable, PaymentType paymentType);
-    Page<PaymentModel> findAllByStateAndPaymentType(Pageable pageable, String state, PaymentType paymentType);
+    /** Los filtros en null no se aplican. withoutVoucher deja solo los pagados sin comprobante vigente. */
+    @Query("""
+            SELECT p FROM PaymentModel p
+            WHERE (:state IS NULL OR p.state = :state)
+              AND (:paymentType IS NULL OR p.paymentType = :paymentType)
+              AND (:withoutVoucher = FALSE OR (p.state = 'paid' AND NOT EXISTS (
+                SELECT v.id FROM VoucherModel v WHERE v.paymentModel = p AND v.status NOT IN (
+                    team.upao.dev.vouchers.enums.VoucherStatus.REJECTED, team.upao.dev.vouchers.enums.VoucherStatus.VOIDED))))
+            """)
+    Page<PaymentModel> search(@Param("state") String state, @Param("paymentType") PaymentType paymentType,
+                              @Param("withoutVoucher") boolean withoutVoucher, Pageable pageable);
 }

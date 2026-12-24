@@ -2,9 +2,9 @@ package team.upao.dev.vouchers.model;
 
 import jakarta.persistence.*;
 import lombok.*;
-import org.hibernate.annotations.CreationTimestamp;
 import team.upao.dev.payments.model.PaymentModel;
 import team.upao.dev.vouchers.enums.CurrencyType;
+import team.upao.dev.vouchers.enums.VoucherStatus;
 import team.upao.dev.vouchers.enums.VoucherType;
 
 import java.time.Instant;
@@ -27,20 +27,28 @@ public class VoucherModel {
     @Column(nullable = false)
     private String number;
 
+    /** Los comprobantes anteriores a V27 no reservaban su número y podrían repetirlo. */
+    @Column(nullable = false)
+    @Builder.Default
+    private Boolean reserved = true;
+
     @Column(nullable = false)
     @Enumerated(EnumType.STRING)
     private VoucherType voucherType;
 
     @Column(nullable = false)
-    @CreationTimestamp
+    @Enumerated(EnumType.STRING)
+    @Builder.Default
+    private VoucherStatus status = VoucherStatus.PENDING;
+
+    @Column(nullable = false)
     private Instant issuedAt;
 
     @Builder.Default
     @Enumerated(EnumType.STRING)
     private CurrencyType currency = CurrencyType.PEN;
 
-    @Builder.Default
-    private Double igvPercentage = 18.0;
+    private Double igvPercentage;
 
     @Column(nullable = false)
     private Double totalGravada;
@@ -53,19 +61,38 @@ public class VoucherModel {
 
     private String observations;
 
+    /** "-" cuando el cliente no se identifica. */
     @Column(nullable = false)
-    private String pdfUrl;
+    @Builder.Default
+    private String customerDocType = "-";
+    private String customerDocument;
+    private String customerName;
+    private String customerAddress;
+    private String customerEmail;
+
+    private String sunatMessage;
+    private String voidReason;
 
     @Column(nullable = false)
-    private String xmlUrl;
+    @Builder.Default
+    private String pdfUrl = "";
 
     @Column(nullable = false)
-    private String qrCodeString;
+    @Builder.Default
+    private String xmlUrl = "";
+
+    private String cdrUrl;
 
     @Column(nullable = false)
-    private String barCode;
+    @Builder.Default
+    private String qrCodeString = "";
 
-    @OneToOne(fetch = FetchType.LAZY, cascade = CascadeType.ALL)
+    @Column(nullable = false)
+    @Builder.Default
+    private String barCode = "";
+
+    /** null si el pago se eliminó después de anular el comprobante. */
+    @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "payment_id")
     private PaymentModel paymentModel;
 }

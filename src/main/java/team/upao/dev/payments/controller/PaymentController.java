@@ -33,8 +33,9 @@ public class PaymentController {
     @GetMapping
     public ResponseEntity<PaginationResponseDto<PaymentResponseDto>> findAll(@ModelAttribute @Valid PaginationRequestDto paginationRequestDto,
                                                                              @RequestParam(value = "status", required = false) String status,
-                                                                             @RequestParam(value = "paymentType", required = false) PaymentType paymentType) {
-        return ResponseEntity.ok(paymentService.findAll(paginationRequestDto, status, paymentType));
+                                                                             @RequestParam(value = "paymentType", required = false) PaymentType paymentType,
+                                                                             @RequestParam(value = "withoutVoucher", defaultValue = "false") boolean withoutVoucher) {
+        return ResponseEntity.ok(paymentService.findAll(paginationRequestDto, status, paymentType, withoutVoucher));
     }
 
     /** QR propio de Yape o Plin; image es null si todavía no se cargó */
