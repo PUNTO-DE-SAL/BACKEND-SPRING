@@ -36,11 +36,11 @@ public class ReportServiceImpl implements ReportService {
         LocalDateTime fromDt = startOfDayUtc(from);
         LocalDateTime toDt   = startOfDayUtc(to.plusDays(1));
 
-        // Total revenue y pedidos (PAID + COMPLETED)
+        // Total revenue y pedidos cobrados
         Object[] totals = (Object[]) em.createNativeQuery("""
                 SELECT COUNT(*)::BIGINT, COALESCE(SUM(total_price), 0)
                 FROM orders
-                WHERE order_status IN ('PAID','COMPLETED')
+                WHERE order_status = 'PAID'
                   AND paid_at >= :from AND paid_at < :to
                 """)
                 .setParameter("from", fromDt)
@@ -76,7 +76,11 @@ public class ReportServiceImpl implements ReportService {
             BigDecimal amount = new BigDecimal(row[2].toString())
                     .divide(BigDecimal.valueOf(100), 2, RoundingMode.HALF_UP);
             if ("CASH".equals(type))          { cashOrders = count;   cashRevenue = amount; }
-            else if ("MOBILE_WALLET".equals(type)) { walletOrders = count; walletRevenue = amount; }
+            else {
+                // Digital: QR de Culqi, Yape y Plin
+                walletOrders += count;
+                walletRevenue = walletRevenue.add(amount);
+            }
         }
 
         return SalesSummaryDto.builder()
@@ -101,7 +105,7 @@ public class ReportServiceImpl implements ReportService {
                        COUNT(*)::BIGINT,
                        COALESCE(SUM(total_price), 0)
                 FROM orders
-                WHERE order_status IN ('PAID','COMPLETED')
+                WHERE order_status = 'PAID'
                   AND paid_at >= :from AND paid_at < :to
                 GROUP BY sale_date
                 ORDER BY sale_date
@@ -142,7 +146,7 @@ public class ReportServiceImpl implements ReportService {
                     JOIN orders o ON po.order_id = o.id
                     JOIN product p ON po.product_id = p.id
                     LEFT JOIN product_type pt ON p.product_type_id = pt.id
-                    WHERE o.order_status IN ('PAID','COMPLETED')
+                    WHERE o.order_status = 'PAID'
                       AND o.paid_at >= :from AND o.paid_at < :to
                 )
                 -- Las entradas incluidas con un segundo no suman ingresos: solo se cobran

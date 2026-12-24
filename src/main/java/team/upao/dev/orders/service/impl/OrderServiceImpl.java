@@ -2,6 +2,7 @@ package team.upao.dev.orders.service.impl;
 
 import team.upao.dev.users.model.UserModel;
 import team.upao.dev.employees.model.EmployeeModel;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.core.Authentication;
 import java.math.BigDecimal;
@@ -170,15 +171,17 @@ public class OrderServiceImpl implements OrderService {
     @Override
     @Transactional
     public OrderResponseDto create(OrderRequestDto order) {
+        TableModel table = tableService.findByIdForUpdate(order.getTableId());
+        if (orderRepository.existsByTableIdAndOrderStatusIn(table.getId(), OrderStatus.OPEN)) {
+            throw new IllegalStateException("La mesa " + table.getNumber()
+                    + " ya tiene un pedido abierto: agrega los productos a ese pedido o cóbralo antes");
+        }
+
         // Validar stock ANTES de crear la orden
         validateStockForOrder(order.getProductOrders());
-        
-        OrderModel orderModel = orderMapper.toModel(order);
 
-        if (order.getTableId() != null) {
-            TableModel table = tableService.findById(order.getTableId());
-            orderModel.setTable(table);
-        }
+        OrderModel orderModel = orderMapper.toModel(order);
+        orderModel.setTable(table);
 
         List<ProductOrderModel> productOrderModel = order
                 .getProductOrders()
@@ -219,8 +222,6 @@ public class OrderServiceImpl implements OrderService {
 
         orderEmployeeModel.forEach(orderEmployee -> orderEmployee.setOrder(orderModel));
 
-        TableModel table = tableService.findById(orderModel.getTable().getId());
-
         this.tableService.changeStatus(table.getId(), TableStatus.OCCUPIED);
 
         double totalPrice = this.calculateOrderPrice(orderModel.getProductOrders());
@@ -252,6 +253,7 @@ public class OrderServiceImpl implements OrderService {
                 .toList();
     }
 
+    /** "Servido" es lo que cocina ya terminó; la entrega a la mesa es el estado DELIVERED. */
     private void serveAll(OrderModel order) {
         for (ProductOrderModel po : order.getProductOrders()) {
             po.setServedQuantity(po.getQuantity());
@@ -271,8 +273,9 @@ public class OrderServiceImpl implements OrderService {
 
         OrderModel order = this.findModelByIdForUpdate(orderId);
 
-        if (order.getOrderStatus() == OrderStatus.COMPLETED || order.getOrderStatus() == OrderStatus.CANCELLED) {
-            throw new IllegalArgumentException("Cannot modify items for a " + order.getOrderStatus() + " order");
+        if (order.getOrderStatus() != OrderStatus.PREPARING) {
+            throw new IllegalStateException("Solo se marcan platos de un pedido en preparación; este está "
+                    + order.getOrderStatus().getLabel());
         }
 
         ProductOrderModel po = order.getProductOrders()
@@ -378,7 +381,7 @@ public class OrderServiceImpl implements OrderService {
     public PaginationResponseDto<OrderResponseDto> findAllByTableId(PaginationRequestDto requestDto, Long tableId) {
         final Pageable pageable = PaginationUtils.getPageable(requestDto);
         final Page<OrderModel> entities = orderRepository.findAllByTableIdAndOrderStatusNotIn(
-                pageable, tableId, List.of(OrderStatus.COMPLETED, OrderStatus.CANCELLED));
+                pageable, tableId, List.of(OrderStatus.CANCELLED));
         final List<OrderResponseDto> orderDtos = orderMapper.toDto(entities.getContent());
         return new PaginationResponseDto<>(
                 orderDtos,
@@ -430,16 +433,9 @@ public class OrderServiceImpl implements OrderService {
     public OrderResponseDto update(UUID id, OrderRequestDto order) {
         OrderModel orderModel = this.findModelByIdForUpdate(id);
 
-        // Bloquear modificaciones si el pedido ya está en READY o estados posteriores
         OrderStatus currentStatus = orderModel.getOrderStatus();
-        if (currentStatus == OrderStatus.READY || 
-            currentStatus == OrderStatus.PAID || 
-            currentStatus == OrderStatus.COMPLETED || 
-            currentStatus == OrderStatus.CANCELLED) {
-            throw new IllegalArgumentException(
-                String.format("No se puede modificar un pedido en estado %s. El pedido ya fue preparado o finalizado.", 
-                    currentStatus)
-            );
+        if (!currentStatus.isOpen()) {
+            throw new IllegalStateException("No se puede modificar un pedido " + currentStatus.getLabel());
         }
 
         Map<Long, Integer> previousQuantities = quantitiesByProduct(orderModel);
@@ -495,6 +491,9 @@ public class OrderServiceImpl implements OrderService {
         orderModel.setTotalPrice(totalPrice);
 
         orderModel.setComment(order.getComment() == null ? "" : order.getComment());
+        if (!newQuantities.equals(previousQuantities)) {
+            orderModel.setOrderStatus(statusAfterEdit(orderModel));
+        }
 
         OrderModel saved = orderRepository.save(orderModel);
 
@@ -591,52 +590,104 @@ public class OrderServiceImpl implements OrderService {
         }
     }
 
-    private static final List<OrderStatus> IN_PROGRESS =
-            List.of(OrderStatus.PENDING, OrderStatus.PREPARING, OrderStatus.READY);
+    /** Si queda algo por cocinar el pedido vuelve a cocina; si se quitó lo que faltaba, ya está listo. */
+    private static OrderStatus statusAfterEdit(OrderModel order) {
+        OrderStatus current = order.getOrderStatus();
+        boolean pendingUnits = order.getProductOrders().stream().anyMatch(line -> unservedUnits(line) > 0);
+        return switch (current) {
+            case READY, DELIVERED -> pendingUnits ? OrderStatus.PENDING : current;
+            case PENDING, PREPARING -> pendingUnits ? current : OrderStatus.READY;
+            case PAID, CANCELLED -> current;
+        };
+    }
+
+    private static int unservedUnits(ProductOrderModel line) {
+        return line.getQuantity() - (line.getServedQuantity() == null ? 0 : line.getServedQuantity());
+    }
+
+    private static final Set<String> KITCHEN = Set.of("COCINERO", "GERENTE", "ADMINISTRADOR");
+    private static final Set<String> FLOOR = Set.of("MESERO", "CAJERO", "GERENTE", "ADMINISTRADOR");
+    private static final Set<String> CASHIER = Set.of("CAJERO", "GERENTE", "ADMINISTRADOR");
 
     @Override
     @Transactional
-    public OrderResponseDto changeStatus(ChangeOrderStatusDto changeOrderStatusDto) {
-        OrderModel order = this.findModelByIdForUpdate(changeOrderStatusDto.getOrderId());
-        OrderStatus current = order.getOrderStatus();
-        OrderStatus next = changeOrderStatusDto.getStatus();
+    public OrderResponseDto changeStatus(ChangeOrderStatusDto request) {
+        OrderModel order = this.findModelByIdForUpdate(request.getOrderId());
+        OrderStatus next = request.getStatus();
 
-        if (current == next) return orderMapper.toDto(order);
+        requireRoleFor(next);
+        if (order.getOrderStatus() == next) return orderMapper.toDto(order);
         validateTransition(order, next);
 
-        if (next == OrderStatus.PAID) {
-            markAsPaid(order);
-            return orderMapper.toDto(order);
-        }
-
-        if (next == OrderStatus.READY) {
+        if (next == OrderStatus.CANCELLED) {
+            cancel(order, request.getReason());
+        } else if (next == OrderStatus.READY) {
             serveAll(order);
-        } else if (next == OrderStatus.CANCELLED) {
-            moveInventory(Map.of(), quantitiesByProduct(order));
         }
 
         order.setOrderStatus(next);
         OrderModel saved = orderRepository.save(order);
-
         publishOrderEvent("ORDER_STATUS_CHANGED", saved);
-        if (!IN_PROGRESS.contains(next)) releaseTable(saved);
 
         return orderMapper.toDto(saved);
     }
 
+    /** Cocina prepara, el salón entrega y solo la caja o la gerencia cancelan. */
+    private static void requireRoleFor(OrderStatus next) {
+        Set<String> allowed = switch (next) {
+            case PENDING, PREPARING, READY -> KITCHEN;
+            case DELIVERED -> FLOOR;
+            case CANCELLED, PAID -> CASHIER;
+        };
+        Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
+        boolean hasRole = authentication != null && authentication.getAuthorities().stream()
+                .anyMatch(authority -> allowed.contains(authority.getAuthority().replaceFirst("^ROLE_", "")));
+        if (!hasRole) {
+            throw new AccessDeniedException("Tu rol no puede dejar un pedido " + next.getLabel());
+        }
+    }
+
+    /** Los estados avanzan de uno en uno. */
     private static void validateTransition(OrderModel order, OrderStatus next) {
         OrderStatus current = order.getOrderStatus();
-        boolean paid = Boolean.TRUE.equals(order.getPaid());
-        boolean allowed = switch (current) {
-            case PENDING, PREPARING, READY -> !paid || next == OrderStatus.COMPLETED;
-            // Un pedido entregado todavía puede cobrarse
-            case COMPLETED -> next == OrderStatus.PAID && !paid;
-            case PAID -> next == OrderStatus.COMPLETED;
-            case CANCELLED -> false;
+        boolean allowed = switch (next) {
+            case PREPARING -> current == OrderStatus.PENDING;
+            case READY -> current == OrderStatus.PREPARING;
+            case DELIVERED -> current == OrderStatus.READY;
+            case CANCELLED -> current.isOpen();
+            // Pagado solo se llega registrando el cobro: así toda venta queda en Pagos y en la caja
+            case PAID -> throw new IllegalStateException("Registra el cobro para marcar el pedido como pagado");
+            // A pendiente solo se vuelve agregando productos
+            case PENDING -> false;
         };
         if (!allowed) {
-            throw new IllegalStateException("No se puede cambiar un pedido de " + current + " a " + next);
+            throw new IllegalStateException("Un pedido " + current.getLabel() + " no puede pasar a " + next.getLabel());
         }
+    }
+
+    private void cancel(OrderModel order, String reason) {
+        if (reason == null || reason.isBlank()) {
+            throw new IllegalArgumentException("Indica el motivo de la cancelación");
+        }
+        order.setCancelReason(reason.strip());
+        order.setCancelledBy(SecurityContextHolder.getContext().getAuthentication().getName());
+        order.setCancelledAt(Instant.now());
+        log.info("Pedido {} cancelado por {} estando {}", order.getId(), order.getCancelledBy(),
+                order.getOrderStatus().getLabel());
+
+        // La mesa se bloquea antes que el inventario, igual que al crear un pedido
+        releaseTable(order);
+        restoreUncookedStock(order);
+    }
+
+    /** Devuelve los insumos de lo que cocina no empezó; lo ya cocinado se gastó. */
+    private void restoreUncookedStock(OrderModel order) {
+        if (order.getOrderStatus() != OrderStatus.PENDING) return;
+
+        Map<Long, Integer> unserved = new HashMap<>();
+        order.getProductOrders().forEach(line ->
+                unserved.merge(line.getProduct().getId(), unservedUnits(line), Integer::sum));
+        moveInventory(Map.of(), unserved);
     }
 
     @Override
@@ -653,10 +704,26 @@ public class OrderServiceImpl implements OrderService {
         releaseTable(saved);
     }
 
-    /** Libera la mesa salvo que ya la ocupe otro pedido en curso. */
+    @Override
+    @Transactional
+    public void revertPayment(OrderModel order) {
+        order.setPaid(false);
+        order.setPaidAt(null);
+        order.setOrderStatus(OrderStatus.DELIVERED);
+        OrderModel saved = orderRepository.save(order);
+        publishOrderEvent("ORDER_STATUS_CHANGED", saved);
+
+        Long tableId = saved.getTable().getId();
+        tableService.findByIdForUpdate(tableId);
+        tableService.changeStatus(tableId, TableStatus.OCCUPIED);
+        publishTableEvent("TABLE_STATUS_CHANGED", tableId, TableStatus.OCCUPIED.name());
+    }
+
+    /** Libera la mesa salvo que la ocupe otro pedido abierto. */
     private void releaseTable(OrderModel order) {
         Long tableId = order.getTable().getId();
-        if (orderRepository.existsByTableIdAndIdNotAndOrderStatusIn(tableId, order.getId(), IN_PROGRESS)) return;
+        tableService.findByIdForUpdate(tableId);
+        if (orderRepository.existsByTableIdAndIdNotAndOrderStatusIn(tableId, order.getId(), OrderStatus.OPEN)) return;
 
         tableService.changeStatus(tableId, TableStatus.AVAILABLE);
         publishTableEvent("TABLE_STATUS_CHANGED", tableId, TableStatus.AVAILABLE.name());
@@ -676,9 +743,9 @@ public class OrderServiceImpl implements OrderService {
         if (Boolean.TRUE.equals(order.getPaid())) {
             throw new IllegalStateException("No se puede eliminar un pedido pagado");
         }
-        if (IN_PROGRESS.contains(order.getOrderStatus())) {
-            moveInventory(Map.of(), quantitiesByProduct(order));
+        if (order.getOrderStatus().isOpen()) {
             releaseTable(order);
+            restoreUncookedStock(order);
         }
         orderRepository.delete(order);
         return "Deleted order with id: " + id;

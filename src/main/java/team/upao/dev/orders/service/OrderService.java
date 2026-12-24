@@ -39,4 +39,7 @@ public interface OrderService {
 
     /** Marca como pagado un pedido cuyo pago ya fue registrado y libera la mesa. */
     void markAsPaid(OrderModel order);
+
+    /** Devuelve a "por cobrar" un pedido cuyo pago se eliminó. */
+    void revertPayment(OrderModel order);
 }

@@ -1,6 +1,7 @@
 package team.upao.dev.integrations.culqi.controller;
 
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
@@ -20,6 +21,7 @@ import java.util.Map;
 
 @Slf4j
 @RestController
+@ConditionalOnProperty("app.culqi.enabled")
 @RequestMapping("/payments/culqi")
 @RequiredArgsConstructor
 @Validated

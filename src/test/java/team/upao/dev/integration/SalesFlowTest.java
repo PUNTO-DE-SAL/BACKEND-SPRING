@@ -26,6 +26,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.util.Base64;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.ArrayBlockingQueue;
@@ -53,13 +54,13 @@ class SalesFlowTest extends PostgresTest {
     @Autowired PasswordEncoder encoder;
     @Value("${local.server.port}") int port;
 
-    private String admin, cajero, mesero;
+    private String admin, cajero, mesero, cocinero;
 
     record Response(int status, String text, JsonNode body) {}
 
     @BeforeEach
     void setUp() throws Exception {
-        for (String table : List.of("vouchers", "payments", "product_order", "order_employee", "orders", "cash_shift", "tokens")) {
+        for (String table : List.of("vouchers", "payments", "product_order", "order_employee", "orders", "cash_shift", "tokens", "wallet_qr")) {
             db.update("DELETE FROM " + table);
         }
         db.update("UPDATE tables SET status = 'AVAILABLE'");
@@ -70,6 +71,7 @@ class SalesFlowTest extends PostgresTest {
         admin = login("admin").at("/tokens/accessToken").asString();
         cajero = staff("CAJERO");
         mesero = staff("MESERO");
+        cocinero = staff("COCINERO");
     }
 
     // ── Sesión y permisos ────────────────────────────────────────────
@@ -185,13 +187,14 @@ class SalesFlowTest extends PostgresTest {
         update(id, item(SEGUNDO, 1), item(BEBIDA, 1));
         assertTrue(stock() > afterTwo);
 
-        assertEquals(403, status(id, "CANCELLED", mesero).status());
-        assertEquals(200, status(id, "CANCELLED", cajero).status());
+        assertEquals(403, cancel(id, mesero).status());
+        assertEquals(400, status(id, "CANCELLED", cajero).status(), "falta el motivo");
+        assertEquals(200, cancel(id, cajero).status());
         assertEquals(initial, stock(), 0.001);
         assertEquals("AVAILABLE", tableStatus(1));
 
-        assertEquals(200, status(id, "CANCELLED", cajero).status(), "repetir la cancelación no hace nada");
-        assertEquals(409, status(id, "PENDING", cajero).status());
+        assertEquals(200, cancel(id, cajero).status(), "repetir la cancelación no hace nada");
+        assertEquals(409, status(id, "PENDING", cocinero).status());
         assertEquals(initial, stock(), 0.001);
     }
 
@@ -212,12 +215,107 @@ class SalesFlowTest extends PostgresTest {
     }
 
     @Test
-    void tableStaysOccupiedWhileAnotherOrderIsInProgress() throws Exception {
-        String first = createOrder(1, item(SEGUNDO, 1));
-        String second = createOrder(1, item(SEGUNDO, 1));
-        status(first, "CANCELLED", cajero);
+    void statusesAdvanceOneByOneAndEachRoleDoesItsPart() throws Exception {
+        String id = createOrder(1, item(SEGUNDO, 2));
+        assertEquals(409, status(id, "READY", cocinero).status(), "no se salta la preparación");
+        assertEquals(409, status(id, "DELIVERED", mesero).status());
+        assertEquals(403, status(id, "PREPARING", mesero).status());
+        assertEquals(409, serve(id, 1).status());
+
+        assertEquals(200, status(id, "PREPARING", cocinero).status());
+        assertEquals(200, serve(id, 1).status());
+        assertEquals(200, status(id, "READY", cocinero).status());
+        assertEquals(409, status(id, "PREPARING", cocinero).status(), "no se retrocede");
+        assertEquals(409, serve(id, -1).status());
+        assertEquals(409, payCash(id).status(), "falta entregarlo");
+
+        assertEquals(403, status(id, "DELIVERED", cocinero).status());
+        assertEquals(200, status(id, "DELIVERED", mesero).status());
+        assertEquals("OCCUPIED", tableStatus(1), "la mesa se libera al cobrar");
+        assertEquals(400, status(id, "COMPLETED", mesero).status());
+        assertEquals(201, payCash(id).status());
+        assertEquals("AVAILABLE", tableStatus(1));
+        assertEquals(409, update(id, item(SEGUNDO, 3)).status());
+        assertEquals(409, cancel(id, admin).status());
+    }
+
+    @Test
+    void addingItemsSendsOnlyTheNewOnesBackToTheKitchen() throws Exception {
+        String id = createOrder(1, item(SEGUNDO, 1));
+        advance(id, "DELIVERED");
+
+        // Cambiar solo el comentario no lo devuelve a cocina
+        assertEquals("DELIVERED", update(id, item(SEGUNDO, 1)).body().get("orderStatus").asString());
+
+        JsonNode reopened = update(id, item(SEGUNDO, 1), item(BEBIDA, 2)).body();
+        assertEquals("PENDING", reopened.get("orderStatus").asString());
+        for (JsonNode line : reopened.get("productOrders")) {
+            assertEquals(line.get("productId").asInt() == SEGUNDO ? 1 : 0, line.get("servedQuantity").asInt());
+        }
+        assertEquals(409, payCash(id).status());
+
+        // Si se arrepienten de lo nuevo, no queda nada por cocinar
+        assertEquals("READY", update(id, item(SEGUNDO, 1)).body().get("orderStatus").asString());
+        assertEquals(200, status(id, "DELIVERED", mesero).status());
+        assertEquals(201, payCash(id).status());
+    }
+
+    @Test
+    void cancellingReturnsOnlyWhatWasNotCooked() throws Exception {
+        String id = createOrder(1, item(SEGUNDO, 1));
+        double cooked = stock();
+        advance(id, "DELIVERED");
+        update(id, item(SEGUNDO, 1), item(BEBIDA, 1));
+        assertTrue(stock() < cooked);
+
+        JsonNode cancelled = cancel(id, cajero).body();
+        assertEquals(cooked, stock(), 0.001);
+        assertEquals("Se fueron", cancelled.get("cancelReason").asString());
+        assertEquals("test_cajero", cancelled.get("cancelledBy").asString());
+        assertFalse(cancelled.get("cancelledAt").isNull());
+        assertEquals("AVAILABLE", tableStatus(1));
+
+        String cooking = createOrder(1, item(SEGUNDO, 1));
+        double before = stock();
+        advance(cooking, "PREPARING");
+        assertEquals(200, cancel(cooking, cajero).status());
+        assertEquals(before, stock(), 0.001);
+    }
+
+    @Test
+    void aTableHasOnlyOneOpenOrder() throws Exception {
+        List<Callable<Integer>> calls = java.util.Collections.nCopies(4,
+                () -> call("POST", "/orders/create", order(1, item(SEGUNDO, 1)), mesero).status());
+        List<Integer> statuses = new java.util.ArrayList<>();
+        try (var pool = Executors.newFixedThreadPool(4)) {
+            for (var result : pool.invokeAll(calls)) statuses.add(result.get());
+        }
+        java.util.Collections.sort(statuses);
+        assertEquals(List.of(201, 409, 409, 409), statuses);
+
+        String id = db.queryForObject("SELECT id FROM orders", String.class);
+        advance(id, "DELIVERED");
+        assertEquals(409, call("POST", "/orders/create", order(1, item(SEGUNDO, 1)), mesero).status());
+        payCash(id);
+        createOrder(1, item(SEGUNDO, 1));
+    }
+
+    @Test
+    void deletingAPaymentLeavesTheOrderToBeChargedAgain() throws Exception {
+        String id = createOrder(1, item(SEGUNDO, 1));
+        advance(id, "DELIVERED");
+        long payment = payCash(id).body().get("id").asLong();
+        String next = createOrder(1, item(SEGUNDO, 1));
+
+        assertEquals(403, call("DELETE", "/payments/" + payment, null, cajero).status());
+        assertEquals(200, call("DELETE", "/payments/" + payment, null, admin).status());
+        assertEquals("DELIVERED", orderStatus(id));
+        assertFalse(db.queryForObject("SELECT paid FROM orders WHERE id = ?", Boolean.class, id));
+
+        // Con dos pedidos abiertos, la mesa se libera al cerrar el último
+        assertEquals(200, cancel(next, cajero).status());
         assertEquals("OCCUPIED", tableStatus(1));
-        status(second, "CANCELLED", cajero);
+        assertEquals(201, payCash(id).status());
         assertEquals("AVAILABLE", tableStatus(1));
     }
 
@@ -227,8 +325,8 @@ class SalesFlowTest extends PostgresTest {
     void cashPaymentUsesServerTotalAndMarksOrderPaid() throws Exception {
         db.update("UPDATE product SET price = 10.50 WHERE id = ?", SEGUNDO);
         String id = createOrder(2, item(SEGUNDO, 1));
-        assertEquals(409, payCash(id).status(), "todavía no está listo");
-        status(id, "READY", mesero);
+        assertEquals(409, payCash(id).status(), "todavía no está entregado");
+        advance(id, "DELIVERED");
 
         Response paid = payCash(id);
         assertEquals(201, paid.status(), paid.text());
@@ -239,13 +337,13 @@ class SalesFlowTest extends PostgresTest {
         assertEquals("AVAILABLE", tableStatus(2));
 
         assertEquals(409, payCash(id).status());
-        assertEquals(409, status(id, "CANCELLED", cajero).status());
+        assertEquals(409, cancel(id, cajero).status());
         assertEquals(1, db.queryForObject("SELECT COUNT(*) FROM payments", Integer.class));
     }
 
     @Test
     void walletIsPaidOnlyWhenCulqiConfirmsIt() throws Exception {
-        String id = readyOrder();
+        String id = deliveredOrder();
         when(culqiProvider.createOrder(any())).thenAnswer(call -> {
             CulqiOrderRequestDto sent = call.getArgument(0);
             assertEquals(1000, sent.getAmount());
@@ -262,7 +360,7 @@ class SalesFlowTest extends PostgresTest {
         // Notificación falsa: dice "paid", pero Culqi responde que sigue pendiente
         doReturn(ResponseEntity.ok((Object) culqi("ord_1", "pending", 1000))).when(culqiProvider).getOrder("ord_1");
         assertEquals(200, webhook("ord_1").status());
-        assertEquals("READY", orderStatus(id));
+        assertEquals("DELIVERED", orderStatus(id));
 
         assertEquals(200, webhook("ord_ajena").status());
         verify(culqiProvider, never()).getOrder("ord_ajena");
@@ -283,7 +381,7 @@ class SalesFlowTest extends PostgresTest {
 
     @Test
     void cashReplacesPendingQr() throws Exception {
-        String id = readyOrder();
+        String id = deliveredOrder();
         when(culqiProvider.createOrder(any())).thenReturn(ResponseEntity.status(201).body(culqi("ord_2", "pending", 1000)));
         createQr(id);
 
@@ -293,18 +391,85 @@ class SalesFlowTest extends PostgresTest {
     }
 
     @Test
+    void directWalletPaysTheOrderAndReplacesPendingQr() throws Exception {
+        String id = deliveredOrder();
+        when(culqiProvider.createOrder(any())).thenReturn(ResponseEntity.status(201).body(culqi("ord_4", "pending", 1000)));
+        createQr(id);
+
+        assertEquals(403, pay(id, "PLIN", mesero).status());
+        assertEquals("DELIVERED", orderStatus(id));
+
+        Response paid = pay(id, "YAPE", cajero);
+        assertEquals(201, paid.status(), paid.text());
+        assertEquals("paid", paid.body().get("state").asString());
+        assertEquals(1000, paid.body().get("amount").asInt());
+        assertEquals("PAID", orderStatus(id));
+        assertEquals("YAPE", db.queryForObject("SELECT payment_type FROM payments", String.class));
+        verify(culqiProvider, timeout(3000)).deleteOrder("ord_4");
+        assertEquals(1, call("GET", "/payments?paymentType=YAPE", null, cajero).body().get("totalElements").asInt());
+        assertEquals(0, call("GET", "/payments?paymentType=PLIN", null, cajero).body().get("totalElements").asInt());
+
+        assertEquals(409, pay(id, "PLIN", cajero).status());
+    }
+
+    @Test
+    void anOrderIsOnlyPaidByRegisteringItsPayment() throws Exception {
+        String id = deliveredOrder();
+        assertEquals(409, status(id, "PAID", admin).status());
+        assertEquals("DELIVERED", orderStatus(id));
+
+        assertEquals(201, payCash(id).status());
+        assertEquals("PAID", orderStatus(id));
+        assertEquals(1, db.queryForObject("SELECT COUNT(*) FROM payments WHERE state = 'paid'", Integer.class));
+    }
+
+    @Test
+    void culqiPaymentsCannotBeRegisteredByHand() throws Exception {
+        String id = deliveredOrder();
+        assertEquals(400, pay(id, "MOBILE_WALLET", cajero).status());
+        assertEquals("DELIVERED", orderStatus(id));
+    }
+
+    @Test
+    void onlyAdministratorsChangeTheWalletQr() throws Exception {
+        assertTrue(call("GET", "/payments/wallet-qr/YAPE", null, cajero).body().get("image").isNull());
+
+        String png = walletQr("image/png", new byte[]{(byte) 0x89, 'P', 'N', 'G', 13, 10, 26, 10});
+        assertEquals(403, call("PUT", "/payments/wallet-qr/YAPE", png, cajero).status());
+        assertEquals(403, call("GET", "/payments/wallet-qr/YAPE", null, mesero).status());
+        assertEquals(200, call("PUT", "/payments/wallet-qr/YAPE", png, admin).status());
+        assertEquals(json.readTree(png), call("GET", "/payments/wallet-qr/YAPE", null, cajero).body());
+
+        // Cada app tiene su QR
+        assertTrue(call("GET", "/payments/wallet-qr/PLIN", null, cajero).body().get("image").isNull());
+        for (String type : List.of("CASH", "MOBILE_WALLET", "OTRO")) {
+            assertEquals(400, call("PUT", "/payments/wallet-qr/" + type, png, admin).status());
+        }
+
+        // Reemplazar conserva una sola fila
+        assertEquals(200, call("PUT", "/payments/wallet-qr/YAPE", png, admin).status());
+        assertEquals(1, db.queryForObject("SELECT COUNT(*) FROM wallet_qr", Integer.class));
+
+        byte[] svg = "<svg/>".getBytes(StandardCharsets.UTF_8);
+        for (String invalid : List.of("{}", "{\"image\":\"hola\"}", walletQr("image/svg+xml", svg), walletQr("image/png", svg),
+                walletQr("image/png", new byte[1024 * 1024 + 100]))) {
+            assertEquals(400, call("PUT", "/payments/wallet-qr/YAPE", invalid, admin).status());
+        }
+    }
+
+    @Test
     void failedCulqiCheckAsksForRetry() throws Exception {
-        String id = readyOrder();
+        String id = deliveredOrder();
         when(culqiProvider.createOrder(any())).thenReturn(ResponseEntity.status(201).body(culqi("ord_3", "pending", 1000)));
         createQr(id);
         when(culqiProvider.getOrder(anyString())).thenThrow(new java.io.IOException("sin red"));
         assertEquals(502, webhook("ord_3").status());
-        assertEquals("READY", orderStatus(id));
+        assertEquals("DELIVERED", orderStatus(id));
     }
 
     @Test
     void voucherIsLinkedToItsPayment() throws Exception {
-        String id = readyOrder();
+        String id = deliveredOrder();
         long paymentId = payCash(id).body().get("id").asLong();
         when(nubefactClient.sendReceipt(any())).thenReturn(ResponseEntity.ok("{\"serie\":\"B001\",\"numero\":1,\"enlace_del_pdf\":\"http://x\",\"aceptada_por_sunat\":true}"));
 
@@ -324,7 +489,9 @@ class SalesFlowTest extends PostgresTest {
         JsonNode shift = call("POST", "/shifts/open", open, cajero).body();
         assertEquals(409, call("POST", "/shifts/open", open, cajero).status());
 
-        payCash(readyOrder());
+        payCash(deliveredOrder());
+        // Yape/Plin no entra al cajón
+        assertEquals(201, pay(deliveredOrder(), "PLIN", cajero).status());
         Response closed = call("PATCH", "/shifts/" + shift.get("id").asLong() + "/close", "{\"finalAmount\":110}", cajero);
         assertEquals(200, closed.status(), closed.text());
         assertEquals(110.0, closed.body().get("expectedAmount").asDouble());
@@ -332,9 +499,26 @@ class SalesFlowTest extends PostgresTest {
     }
 
     @Test
+    void reportsAddEveryWalletType() throws Exception {
+        String culqi = deliveredOrder(), yape = deliveredOrder(), plin = deliveredOrder(), cash = deliveredOrder();
+        for (String id : List.of(culqi, yape)) assertEquals(201, pay(id, "YAPE", cajero).status());
+        assertEquals(201, pay(plin, "PLIN", cajero).status());
+        payCash(cash);
+        db.update("UPDATE payments SET payment_type = 'MOBILE_WALLET' WHERE order_id = ?", culqi);
+        db.update("UPDATE orders SET paid_at = TIMESTAMP '2026-03-10 18:00:00'");
+        db.update("UPDATE payments SET paid_at = TIMESTAMP '2026-03-10 18:00:00'");
+
+        JsonNode summary = call("GET", "/reports/summary?from=2026-03-10&to=2026-03-10", null, admin).body();
+        assertEquals(3, summary.get("totalWalletOrders").asInt());
+        assertEquals(30.0, summary.get("totalWalletRevenue").asDouble());
+        assertEquals(10.0, summary.get("totalCashRevenue").asDouble());
+        assertEquals(40.0, summary.get("totalRevenue").asDouble());
+    }
+
+    @Test
     void reportsUseLimaDaysAndSkipFreeStarters() throws Exception {
         String id = createOrder(3, item(SEGUNDO, 1), item(ENTRADA, 3));
-        status(id, "READY", mesero);
+        advance(id, "DELIVERED");
         payCash(id);
         // 22:00 del 10 de marzo en Lima
         db.update("UPDATE orders SET paid_at = TIMESTAMP '2026-03-11 03:00:00'");
@@ -446,14 +630,42 @@ class SalesFlowTest extends PostgresTest {
         return call("PATCH", "/orders/status", "{\"orderId\":\"" + id + "\",\"status\":\"" + status + "\"}", token);
     }
 
-    private String readyOrder() throws Exception {
-        String id = createOrder(5, item(SEGUNDO, 1));
-        assertEquals(200, status(id, "READY", mesero).status());
+    private String deliveredOrder() throws Exception {
+        int table = db.queryForObject("SELECT MIN(id) FROM tables WHERE status = 'AVAILABLE'", Integer.class);
+        String id = createOrder(table, item(SEGUNDO, 1));
+        advance(id, "DELIVERED");
         return id;
     }
 
+    /** Lleva el pedido por todos los estados hasta el indicado. */
+    private void advance(String id, String target) throws Exception {
+        for (String next : List.of("PREPARING", "READY", "DELIVERED")) {
+            Response response = status(id, next, next.equals("DELIVERED") ? mesero : cocinero);
+            assertEquals(200, response.status(), response.text());
+            if (next.equals(target)) return;
+        }
+    }
+
+    private Response cancel(String id, String token) throws Exception {
+        return call("PATCH", "/orders/status", "{\"orderId\":\"" + id + "\",\"status\":\"CANCELLED\",\"reason\":\" Se fueron \"}", token);
+    }
+
+    private Response serve(String id, int quantity) throws Exception {
+        Long line = db.queryForObject("SELECT MIN(id) FROM product_order WHERE order_id = ?", Long.class, id);
+        return call("PATCH", "/orders/product-orders/serve",
+                "{\"orderId\":\"" + id + "\",\"productOrderId\":" + line + ",\"quantity\":" + quantity + "}", cocinero);
+    }
+
     private Response payCash(String orderId) throws Exception {
-        return call("POST", "/payments", "{\"orderId\":\"" + orderId + "\",\"paymentType\":\"CASH\",\"amount\":1}", cajero);
+        return pay(orderId, "CASH", cajero);
+    }
+
+    private Response pay(String orderId, String type, String token) throws Exception {
+        return call("POST", "/payments", "{\"orderId\":\"" + orderId + "\",\"paymentType\":\"" + type + "\",\"amount\":1}", token);
+    }
+
+    private static String walletQr(String mime, byte[] content) {
+        return "{\"image\":\"data:" + mime + ";base64," + Base64.getEncoder().encodeToString(content) + "\"}";
     }
 
     private Response createQr(String orderId) throws Exception {

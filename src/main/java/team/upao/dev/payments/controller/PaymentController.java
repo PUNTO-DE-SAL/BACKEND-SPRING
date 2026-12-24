@@ -9,8 +9,10 @@ import team.upao.dev.common.dto.PaginationRequestDto;
 import team.upao.dev.common.dto.PaginationResponseDto;
 import team.upao.dev.payments.dto.PaymentRequestDto;
 import team.upao.dev.payments.dto.PaymentResponseDto;
+import team.upao.dev.payments.dto.WalletQrDto;
 import team.upao.dev.payments.enums.PaymentType;
 import team.upao.dev.payments.service.PaymentService;
+import team.upao.dev.payments.service.WalletQrService;
 
 import java.util.UUID;
 
@@ -20,6 +22,7 @@ import java.util.UUID;
 @RequestMapping("payments")
 public class PaymentController {
     private final PaymentService paymentService;
+    private final WalletQrService walletQrService;
 
     @PostMapping
     public ResponseEntity<PaymentResponseDto> create(@RequestBody @Valid PaymentRequestDto paymentRequestDto) {
@@ -32,6 +35,18 @@ public class PaymentController {
                                                                              @RequestParam(value = "status", required = false) String status,
                                                                              @RequestParam(value = "paymentType", required = false) PaymentType paymentType) {
         return ResponseEntity.ok(paymentService.findAll(paginationRequestDto, status, paymentType));
+    }
+
+    /** QR propio de Yape o Plin; image es null si todavía no se cargó */
+    @GetMapping("wallet-qr/{type}")
+    public ResponseEntity<WalletQrDto> findWalletQr(@PathVariable PaymentType type) {
+        return ResponseEntity.ok(walletQrService.find(type));
+    }
+
+    @PutMapping("wallet-qr/{type}")
+    @PreAuthorize("hasRole('ADMINISTRADOR')")
+    public ResponseEntity<WalletQrDto> saveWalletQr(@PathVariable PaymentType type, @RequestBody @Valid WalletQrDto request) {
+        return ResponseEntity.ok(walletQrService.save(type, request.image()));
     }
 
     @GetMapping("{id}")

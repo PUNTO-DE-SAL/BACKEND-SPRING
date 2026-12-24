@@ -20,7 +20,7 @@ import java.util.TimeZone;
         "jwt.secret.key=dGVzdC10ZXN0LXRlc3QtdGVzdC10ZXN0LXRlc3QtdGVzdC10ZXN0LXRlc3QtdGVzdA==",
         "nubefact.api.url=http://localhost", "nubefact.api.token=test",
         "factiliza.api.url=http://localhost", "factiliza.api.token=test",
-        "app.culqi.public-key=test", "app.culqi.secret-key=test",
+        "app.culqi.enabled=true", "app.culqi.public-key=test", "app.culqi.secret-key=test",
         "app.culqi.rsa-public-key=test", "app.culqi.rsa-id=test",
         "cloud.aws.credentials.s3.access-key=test", "cloud.aws.credentials.s3.secret-key=test",
         "cloud.aws.region.static=us-east-1", "cloud.aws.s3.bucket-name=test"

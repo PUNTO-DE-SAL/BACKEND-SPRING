@@ -53,8 +53,8 @@ public class PaymentServiceImpl implements PaymentService {
     @Override
     @Transactional
     public PaymentResponseDto create(PaymentRequestDto request) {
-        if (request.getPaymentType() != PaymentType.CASH) {
-            throw new IllegalArgumentException("Los cobros con billetera digital se registran a través de Culqi");
+        if (request.getPaymentType() == PaymentType.MOBILE_WALLET) {
+            throw new IllegalArgumentException("Los cobros con el QR de Culqi se registran a través de Culqi");
         }
 
         OrderModel order = orderService.findModelByIdForUpdate(request.getOrderId());
@@ -63,13 +63,13 @@ public class PaymentServiceImpl implements PaymentService {
 
         Instant now = Instant.now();
         payment.setProvider("system");
-        payment.setExternalId("cash-" + UUID.randomUUID());
+        payment.setExternalId(request.getPaymentType().name().toLowerCase() + "-" + UUID.randomUUID());
         payment.setAmount(totalInCents(order));
         payment.setCurrencyCode("PEN");
         payment.setDescription(describe(request, order));
         payment.setOrder(order);
         payment.setCustomer(findCustomer(request.getCustomerId()));
-        payment.setPaymentType(PaymentType.CASH);
+        payment.setPaymentType(request.getPaymentType());
         payment.setState(PAID);
         payment.setTotalFee(null);
         payment.setNetAmount(null);
@@ -176,8 +176,8 @@ public class PaymentServiceImpl implements PaymentService {
         if (Boolean.TRUE.equals(order.getPaid())) {
             throw new IllegalStateException("El pedido ya está pagado");
         }
-        if (order.getOrderStatus() != OrderStatus.READY && order.getOrderStatus() != OrderStatus.COMPLETED) {
-            throw new IllegalStateException("Solo se pueden cobrar pedidos listos o completados");
+        if (order.getOrderStatus() != OrderStatus.DELIVERED) {
+            throw new IllegalStateException("Solo se cobran pedidos entregados; este está " + order.getOrderStatus().getLabel());
         }
         PaymentModel payment = paymentRepository.findByOrderId(order.getId()).orElseGet(PaymentModel::new);
         if (PAID.equalsIgnoreCase(payment.getState())) {
@@ -279,7 +279,12 @@ public class PaymentServiceImpl implements PaymentService {
     @Transactional
     public String delete(Long id) {
         PaymentModel payment = findModelById(id);
+        OrderModel order = orderService.findModelByIdForUpdate(payment.getOrder().getId());
         paymentRepository.delete(payment);
+        // Sin su pago, el pedido vuelve a quedar por cobrar
+        if (PAID.equalsIgnoreCase(payment.getState()) && order.getOrderStatus() == OrderStatus.PAID) {
+            orderService.revertPayment(order);
+        }
         return "Payment with id " + id + " deleted successfully";
     }
 }

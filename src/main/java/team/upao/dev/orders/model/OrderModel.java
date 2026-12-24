@@ -81,4 +81,12 @@ public class OrderModel {
     private Instant updatedAt;
 
     private Instant paidAt;
+
+    @Column(length = 200)
+    private String cancelReason;
+
+    /** Usuario que canceló. */
+    private String cancelledBy;
+
+    private Instant cancelledAt;
 }

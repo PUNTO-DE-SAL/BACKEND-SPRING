@@ -17,7 +17,7 @@ public interface PaymentService {
      */
     record WalletCharge(int amountInCents, String activeOrder) {}
 
-    /** Registra un cobro en efectivo y marca el pedido como pagado. */
+    /** Registra un cobro en efectivo o por Yape o Plin directo, ya recibido, y marca el pedido como pagado. */
     PaymentResponseDto create(PaymentRequestDto paymentRequestDto);
 
     /** Valida que el pedido se pueda cobrar con billetera y calcula el monto. */
