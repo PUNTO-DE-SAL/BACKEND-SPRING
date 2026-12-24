@@ -45,7 +45,7 @@ public class InventoryValidationService {
         if ((type == InventoryType.BEVERAGE || type == InventoryType.DISPOSABLE) 
             && unit != UnitOfMeasure.UNIDAD) {
             
-            log.error("❌ VIOLACIÓN: {} no puede usar unidad {}. Solo permite UNIDAD", 
+            log.error("VIOLACIÓN: {} no puede usar unidad {}. Solo permite UNIDAD", 
                 type.name(), unit.getSymbol());
             
             throw new IllegalArgumentException(
@@ -109,7 +109,7 @@ public class InventoryValidationService {
         if ((type == InventoryType.BEVERAGE || type == InventoryType.DISPOSABLE)
             && newUnit != UnitOfMeasure.UNIDAD) {
             
-            log.error("❌ {} no permite cambiar a unidad {}", type.name(), newUnit.getSymbol());
+            log.error("{} no permite cambiar a unidad {}", type.name(), newUnit.getSymbol());
             throw new IllegalArgumentException(
                 String.format(
                     "%s SOLO permite unidad 'UNIDAD'. No se puede cambiar a '%s'",
@@ -120,7 +120,7 @@ public class InventoryValidationService {
         
         // Si cambias a UNIDAD, cantidad debe ser entera
         if (newUnit == UnitOfMeasure.UNIDAD && this.hasDecimals(quantity)) {
-            log.error("❌ Al cambiar a UNIDAD, cantidad debe ser entera. Recibido: {}", quantity);
+            log.error("Al cambiar a UNIDAD, cantidad debe ser entera. Recibido: {}", quantity);
             throw new IllegalArgumentException(
                 String.format(
                     "Al cambiar a unidad 'UNIDAD', la cantidad debe ser entera. Recibido: %s",
@@ -129,7 +129,7 @@ public class InventoryValidationService {
             );
         }
         
-        log.debug("✅ Cambio de unidad validado");
+        log.debug("Cambio de unidad validado");
     }
 
     /**
