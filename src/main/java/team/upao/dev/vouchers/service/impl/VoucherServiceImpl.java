@@ -1,5 +1,11 @@
 package team.upao.dev.vouchers.service.impl;
 
+import java.util.Objects;
+import java.util.Locale;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import team.upao.dev.common.utils.SearchText;
+import team.upao.dev.vouchers.dto.VoucherFilterDto;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
@@ -52,6 +58,9 @@ import java.util.stream.Stream;
 @Service
 @RequiredArgsConstructor
 public class VoucherServiceImpl implements VoucherService {
+    /** Un número con o sin serie y ceros a la izquierda: B001-000006, b001-6 o 6. */
+    private static final Pattern VOUCHER_NUMBER = Pattern.compile("(?:(\\w{4})\\s*-\\s*)?0*([1-9]\\d*)");
+
     private static final DateTimeFormatter ISSUE_DATE = DateTimeFormatter.ofPattern("dd-MM-yyyy");
     /** Desde este total SUNAT exige identificar al cliente de una boleta. */
     private static final BigDecimal IDENTIFICATION_THRESHOLD = new BigDecimal("700");
@@ -68,8 +77,15 @@ public class VoucherServiceImpl implements VoucherService {
 
     @Override
     @Transactional(readOnly = true)
-    public PaginationResponseDto<VoucherResponseDto> findAll(PaginationRequestDto paginationRequestDto) {
-        Page<VoucherModel> entities = voucherRepository.findAll(PaginationUtils.getPageable(paginationRequestDto));
+    public PaginationResponseDto<VoucherResponseDto> findAll(PaginationRequestDto paginationRequestDto, VoucherFilterDto filter) {
+        String text = Objects.requireNonNullElse(filter.q(), "").trim();
+        Matcher number = VOUCHER_NUMBER.matcher(text);
+        boolean isNumber = number.matches();
+        String series = isNumber && number.group(1) != null ? number.group(1).toUpperCase(Locale.ROOT) : "";
+        Page<VoucherModel> entities = voucherRepository.search(filter.status(),
+                BusinessTime.filterStart(filter.from()), BusinessTime.filterEnd(filter.to()),
+                series, isNumber ? number.group(2) : "", SearchText.containsUnlessShortNumber(text),
+                PaginationUtils.getPageable(paginationRequestDto));
         return PaginationResponseDto.<VoucherResponseDto>builder()
                 .content(voucherMapper.toDto(entities.getContent()))
                 .page(entities.getNumber() + 1)

@@ -9,6 +9,7 @@ import team.upao.dev.orders.dto.ServeProductOrderRequestDto;
 import team.upao.dev.orders.enums.OrderStatus;
 import team.upao.dev.orders.model.OrderModel;
 
+import java.time.LocalDate;
 import java.util.List;
 import java.util.UUID;
 
@@ -18,7 +19,7 @@ public interface OrderService {
     OrderResponseDto serveProductOrder(ServeProductOrderRequestDto request);
 
     // Read
-    PaginationResponseDto<OrderResponseDto> findAll(PaginationRequestDto requestDto, OrderStatus status);
+    PaginationResponseDto<OrderResponseDto> findAll(PaginationRequestDto requestDto, List<OrderStatus> statuses, String tableNumber, LocalDate from, LocalDate to);
     PaginationResponseDto<OrderResponseDto> findAllByArrayStatus(PaginationRequestDto requestDto, List<OrderStatus> status);
     PaginationResponseDto<OrderResponseDto> findAllByTablesAndStatus(PaginationRequestDto requestDto, List<Long> tableIds, List<OrderStatus> status);
     OrderResponseDto findById(UUID id);

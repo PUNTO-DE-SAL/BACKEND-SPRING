@@ -1,5 +1,7 @@
 package team.upao.dev.orders.service.impl;
 
+import java.time.LocalDate;
+import team.upao.dev.common.utils.BusinessTime;
 import team.upao.dev.users.model.UserModel;
 import team.upao.dev.employees.model.EmployeeModel;
 import org.springframework.security.access.AccessDeniedException;
@@ -276,25 +278,11 @@ public class OrderServiceImpl implements OrderService {
 
     @Override
     @Transactional(readOnly = true)
-    public PaginationResponseDto<OrderResponseDto> findAll(PaginationRequestDto requestDto, OrderStatus status) {
-        final Pageable pageable = PaginationUtils.getPageable(requestDto);
-        final Page<OrderModel> entities;
-
-        if (status != null) {
-            entities = orderRepository.findAllByOrderStatus(pageable, status);
-        } else {
-            entities = orderRepository.findAll(pageable);
-        }
-
-        final List<OrderResponseDto> orderResponseDtos = orderMapper.toDto(entities.getContent());
-        return new PaginationResponseDto<>(
-                orderResponseDtos,
-                entities.getTotalPages(),
-                entities.getTotalElements(),
-                entities.getSize(),
-                entities.getNumber() + 1,
-                entities.isEmpty()
-        );
+    public PaginationResponseDto<OrderResponseDto> findAll(PaginationRequestDto requestDto, List<OrderStatus> statuses,
+                                                           String tableNumber, LocalDate from, LocalDate to) {
+        final List<OrderStatus> included = statuses == null || statuses.isEmpty() ? List.of(OrderStatus.values()) : statuses;
+        return toPage(orderRepository.search(included, tableNumber.trim(),
+                BusinessTime.filterStart(from), BusinessTime.filterEnd(to), PaginationUtils.getPageable(requestDto)));
     }
 
     @Override

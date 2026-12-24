@@ -11,13 +11,21 @@ import org.springframework.stereotype.Repository;
 import team.upao.dev.orders.enums.OrderStatus;
 import team.upao.dev.orders.model.OrderModel;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
 @Repository
 public interface IOrderRepository extends JpaRepository<OrderModel, UUID> {
-    Page<OrderModel> findAllByOrderStatus(Pageable pageable, OrderStatus status);
+    @Query("""
+            SELECT o FROM OrderModel o LEFT JOIN o.table t
+            WHERE o.orderStatus IN :statuses
+              AND (:tableNumber = '' OR t.number = :tableNumber)
+              AND o.createdAt >= :start AND o.createdAt < :end
+            """)
+    Page<OrderModel> search(@Param("statuses") List<OrderStatus> statuses, @Param("tableNumber") String tableNumber,
+                            @Param("start") Instant start, @Param("end") Instant end, Pageable pageable);
     Page<OrderModel> findAllByOrderStatusIn(Pageable pageable, List<OrderStatus> orderStatuses);
     Page<OrderModel> findAllByTableIdInAndOrderStatusIn(Pageable pageable, List<Long> tableIds, List<OrderStatus> orderStatuses);
     Optional<List<OrderModel>> findByTableIdIn(List<Long> tableIds);

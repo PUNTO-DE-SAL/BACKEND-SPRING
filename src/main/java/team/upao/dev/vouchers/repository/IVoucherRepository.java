@@ -1,9 +1,12 @@
 package team.upao.dev.vouchers.repository;
 
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
+import team.upao.dev.common.utils.SearchText;
 import team.upao.dev.vouchers.enums.VoucherStatus;
 import team.upao.dev.vouchers.model.VoucherModel;
 
@@ -14,6 +17,18 @@ import java.util.Optional;
 
 @Repository
 public interface IVoucherRepository extends JpaRepository<VoucherModel, Long> {
+
+    /** Por número (con su serie, si se indica) o por cliente. status en null no filtra. */
+    @Query("""
+            SELECT v FROM VoucherModel v
+            WHERE (:status IS NULL OR v.status = :status)
+              AND v.issuedAt >= :start AND v.issuedAt < :end
+              AND ((TRIM(LEADING '0' FROM v.number) = :number AND (:series = '' OR UPPER(v.series) = :series)) OR"""
+            + SearchText.FOLD + "concat(coalesce(v.customerName, ''), ' ', coalesce(v.customerDocument, ''), ' ', v.series)"
+            + SearchText.END_FOLD + "LIKE :text ESCAPE '!')")
+    Page<VoucherModel> search(@Param("status") VoucherStatus status, @Param("start") Instant start, @Param("end") Instant end,
+                              @Param("series") String series, @Param("number") String number,
+                              @Param("text") String text, Pageable pageable);
 
     /** Mayor número usado en la serie, o vacío si no tiene comprobantes. */
     @Query("SELECT MAX(CAST(v.number AS integer)) FROM VoucherModel v WHERE v.series = :series")

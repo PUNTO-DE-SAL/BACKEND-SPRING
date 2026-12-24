@@ -1,5 +1,9 @@
 package team.upao.dev.payments.service.impl;
 
+import team.upao.dev.payments.dto.PaymentFilterDto;
+import team.upao.dev.common.utils.BusinessTime;
+import team.upao.dev.common.utils.SearchText;
+import java.util.Objects;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
@@ -259,9 +263,12 @@ public class PaymentServiceImpl implements PaymentService {
 
     @Override
     @Transactional(readOnly = true)
-    public PaginationResponseDto<PaymentResponseDto> findAll(PaginationRequestDto paginationRequestDto, String status, PaymentType paymentType, boolean withoutVoucher) {
+    public PaginationResponseDto<PaymentResponseDto> findAll(PaginationRequestDto paginationRequestDto, PaymentFilterDto filter) {
         final Pageable pageable = PaginationUtils.getPageable(paginationRequestDto);
-        final Page<PaymentModel> entities = paymentRepository.search(status, paymentType, withoutVoucher, pageable);
+        final Page<PaymentModel> entities = paymentRepository.search(filter.status(), filter.paymentType(),
+                Boolean.TRUE.equals(filter.withoutVoucher()), Objects.requireNonNullElse(filter.tableNumber(), "").trim(),
+                BusinessTime.filterStart(filter.from()), BusinessTime.filterEnd(filter.to()),
+                SearchText.id(filter.q()), SearchText.containsUnlessShortNumber(filter.q()), pageable);
 
         final List<PaymentResponseDto> dtos = withVouchers(paymentMapper.toDto(entities.getContent()));
         return PaginationResponseDto.<PaymentResponseDto>builder()

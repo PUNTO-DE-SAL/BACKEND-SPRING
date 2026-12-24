@@ -12,6 +12,7 @@ import team.upao.dev.common.dto.PaginationResponseDto;
 import team.upao.dev.vouchers.dto.BillingSettingsDto;
 import team.upao.dev.vouchers.dto.IssueVoucherDto;
 import team.upao.dev.vouchers.dto.VoidVoucherDto;
+import team.upao.dev.vouchers.dto.VoucherFilterDto;
 import team.upao.dev.vouchers.dto.VoucherResponseDto;
 import team.upao.dev.vouchers.service.VoucherService;
 
@@ -23,8 +24,9 @@ public class VoucherController {
     private final VoucherService voucherService;
 
     @GetMapping
-    public ResponseEntity<PaginationResponseDto<VoucherResponseDto>> findAll(PaginationRequestDto paginationRequestDto) {
-        return ResponseEntity.ok(voucherService.findAll(paginationRequestDto));
+    public ResponseEntity<PaginationResponseDto<VoucherResponseDto>> findAll(PaginationRequestDto paginationRequestDto,
+                                                                             VoucherFilterDto filter) {
+        return ResponseEntity.ok(voucherService.findAll(paginationRequestDto, filter));
     }
 
     @GetMapping("/unresolved")

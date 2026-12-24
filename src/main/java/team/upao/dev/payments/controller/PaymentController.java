@@ -1,5 +1,6 @@
 package team.upao.dev.payments.controller;
 
+import team.upao.dev.payments.dto.PaymentFilterDto;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -32,10 +33,8 @@ public class PaymentController {
 
     @GetMapping
     public ResponseEntity<PaginationResponseDto<PaymentResponseDto>> findAll(@ModelAttribute @Valid PaginationRequestDto paginationRequestDto,
-                                                                             @RequestParam(value = "status", required = false) String status,
-                                                                             @RequestParam(value = "paymentType", required = false) PaymentType paymentType,
-                                                                             @RequestParam(value = "withoutVoucher", defaultValue = "false") boolean withoutVoucher) {
-        return ResponseEntity.ok(paymentService.findAll(paginationRequestDto, status, paymentType, withoutVoucher));
+                                                                             PaymentFilterDto filter) {
+        return ResponseEntity.ok(paymentService.findAll(paginationRequestDto, filter));
     }
 
     /** QR propio de Yape o Plin; image es null si todavía no se cargó */

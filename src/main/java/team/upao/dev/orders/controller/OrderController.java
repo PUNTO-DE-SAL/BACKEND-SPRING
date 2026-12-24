@@ -11,6 +11,7 @@ import team.upao.dev.orders.dto.*;
 import team.upao.dev.orders.enums.OrderStatus;
 import team.upao.dev.orders.service.OrderService;
 
+import java.time.LocalDate;
 import java.util.Arrays;
 import java.util.List;
 import java.util.UUID;
@@ -33,10 +34,14 @@ public class OrderController {
         return ResponseEntity.ok(orderService.serveProductOrder(request));
     }
 
+    /** Los filtros se combinan; from y to son días completos del restaurante. */
     @GetMapping
     public ResponseEntity<PaginationResponseDto<OrderResponseDto>> findAll(@ModelAttribute @Valid PaginationRequestDto requestDto,
-                                                                           @RequestParam(value = "status", required = false) OrderStatus status) {
-        return ResponseEntity.ok(orderService.findAll(requestDto, status));
+                                                                           @RequestParam(required = false) List<OrderStatus> status,
+                                                                           @RequestParam(defaultValue = "") String tableNumber,
+                                                                           @RequestParam(required = false) LocalDate from,
+                                                                           @RequestParam(required = false) LocalDate to) {
+        return ResponseEntity.ok(orderService.findAll(requestDto, status, tableNumber, from, to));
     }
 
     @PostMapping("/filter-array-status")

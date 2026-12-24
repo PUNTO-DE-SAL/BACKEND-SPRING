@@ -4,12 +4,13 @@ import team.upao.dev.common.dto.PaginationRequestDto;
 import team.upao.dev.common.dto.PaginationResponseDto;
 import team.upao.dev.vouchers.dto.BillingSettingsDto;
 import team.upao.dev.vouchers.dto.IssueVoucherDto;
+import team.upao.dev.vouchers.dto.VoucherFilterDto;
 import team.upao.dev.vouchers.dto.VoucherResponseDto;
 
 import java.util.List;
 
 public interface VoucherService {
-    PaginationResponseDto<VoucherResponseDto> findAll(PaginationRequestDto paginationRequestDto);
+    PaginationResponseDto<VoucherResponseDto> findAll(PaginationRequestDto paginationRequestDto, VoucherFilterDto filter);
 
     BillingSettingsDto settings();
 
