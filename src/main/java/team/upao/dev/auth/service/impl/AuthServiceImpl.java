@@ -76,7 +76,7 @@ public class AuthServiceImpl implements AuthService {
             return new AuthResponseDto(user, tokens);
         } catch (RuntimeException e) {
             log.error("Error during login: {}", e.getMessage());
-            throw new IllegalArgumentException("Invalid username or password");
+            throw new IllegalArgumentException("Usuario o contraseña incorrectos");
         }
     }
 
@@ -96,11 +96,11 @@ public class AuthServiceImpl implements AuthService {
     @Override
     public void register(final SignupDto request) {
         if (this.userService.existsByUsername(request.getUsername())) {
-            throw new DuplicateResourceException("Username already exists");
+            throw new DuplicateResourceException("Ese nombre de usuario ya está en uso");
         }
 
         if (this.userService.existsByEmail(request.getEmail())) {
-            throw new DuplicateResourceException("Email already exists");
+            throw new DuplicateResourceException("Ese correo ya está en uso");
         }
 
         JobModel job = jobService.findByTitle(request.getJobTitle());
