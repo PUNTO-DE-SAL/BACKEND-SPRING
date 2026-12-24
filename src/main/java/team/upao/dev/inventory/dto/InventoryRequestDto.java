@@ -29,4 +29,7 @@ public class InventoryRequestDto {
 
     @NotNull(message = "La unidad de medida es requerida")
     private UnitOfMeasure unitOfMeasure;
+
+    @DecimalMin(value = "0", message = "El stock mínimo no puede ser negativo")
+    private BigDecimal minStock;  // Avisar al llegar a esta cantidad
 }

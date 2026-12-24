@@ -183,6 +183,7 @@ public class ProductServiceImpl implements ProductService {
             InventoryRequestDto inventoryRequest = InventoryRequestDto.builder()
                     .name(product.getName())
                     .quantity(product.getInitialQuantity() != null ? product.getInitialQuantity() : java.math.BigDecimal.ONE)
+                    .minStock(product.getMinStock())
                     .type(inventoryType)
                     .unitOfMeasure(UnitOfMeasure.UNIDAD) // Bebidas y descartables siempre en UNIDAD
                     .build();
@@ -298,6 +299,7 @@ public class ProductServiceImpl implements ProductService {
                 InventoryRequestDto inventoryRequest = InventoryRequestDto.builder()
                         .name(productExisting.getName())
                         .quantity(product.getInitialQuantity() != null ? product.getInitialQuantity() : java.math.BigDecimal.ZERO)
+                        .minStock(product.getMinStock())
                         .type(invType)
                         .unitOfMeasure(UnitOfMeasure.UNIDAD)
                         .build();

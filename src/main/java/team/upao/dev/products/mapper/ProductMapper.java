@@ -87,8 +87,10 @@ public class ProductMapper {
     public ProductResponseDto toDto(ProductModel product) {
         // Stock directo desde el FK inventory_id (solo para bebidas/descartables)
         java.math.BigDecimal stock = null;
+        java.math.BigDecimal minStock = null;
         if (product.getInventoryItem() != null) {
             stock = product.getInventoryItem().getQuantity();
+            minStock = product.getInventoryItem().getMinStock();
         }
 
         return ProductResponseDto.builder()
@@ -102,6 +104,7 @@ public class ProductMapper {
                 .available(product.getAvailable())
                 .imageUrl(buildImageUrl(product))
                 .stock(stock)
+                .minStock(minStock)
                 .build();
     }
 

@@ -48,6 +48,15 @@ public interface IInventoryRepository extends JpaRepository<InventoryModel, Long
     @Query("SELECT i FROM InventoryModel i WHERE i.quantity <= 0 AND i.type = 'INGREDIENT'")
     Page<InventoryModel> findOutOfStockItems(Pageable pageable);
 
+    /** Lo que llegó a su mínimo o se agotó, primero lo agotado. Omite las bebidas que ya no se venden. */
+    @Query("""
+            SELECT i FROM InventoryModel i
+            WHERE i.quantity <= i.minStock
+              AND NOT EXISTS (SELECT p FROM ProductModel p WHERE p.inventoryItem = i AND p.active = false)
+            ORDER BY CASE WHEN i.quantity <= 0 THEN 0 ELSE 1 END, i.name
+            """)
+    List<InventoryModel> findLowStock();
+
     //BLOQUE DE MODIFICACIONES
     @Modifying(clearAutomatically = true)
     @Query("update InventoryModel i set i.name=:name where i.id=:id")

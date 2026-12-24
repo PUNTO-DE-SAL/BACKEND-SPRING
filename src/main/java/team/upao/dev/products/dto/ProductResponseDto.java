@@ -27,4 +27,7 @@ public class ProductResponseDto {
      * NULL para platos (su stock se gestiona por ingredientes).
      */
     private java.math.BigDecimal stock;
+
+    /** Stock mínimo de esa bebida o descartable; NULL para platos. */
+    private java.math.BigDecimal minStock;
 }

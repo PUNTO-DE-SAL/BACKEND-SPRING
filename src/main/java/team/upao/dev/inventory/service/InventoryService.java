@@ -28,6 +28,7 @@ public interface InventoryService {
 
     InventoryResponseDto update(Long id, InventoryUpdateDto request);
 
+    List<InventoryResponseDto> findLowStock();
     void deductStock(Long inventoryId, BigDecimal quantity, UnitOfMeasure unit);
     void restoreStock(Long inventoryId, BigDecimal quantity, UnitOfMeasure unit);
     boolean hasEnoughStock(Long inventoryId, BigDecimal quantity, UnitOfMeasure unit);

@@ -5,6 +5,7 @@ import java.util.List;
 
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
+import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -12,7 +13,9 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import team.upao.dev.common.dto.PaginationRequestDto;
 import team.upao.dev.common.dto.PaginationResponseDto;
+import team.upao.dev.common.utils.AfterCommit;
 import team.upao.dev.common.utils.PaginationUtils;
+import team.upao.dev.websocket.dto.WsStockEvent;
 import team.upao.dev.exceptions.ResourceNotFoundException;
 import team.upao.dev.inventory.dto.InventoryFilterDto;
 import team.upao.dev.inventory.dto.InventoryRequestDto;
@@ -36,6 +39,7 @@ public class InventoryServiceImpl implements InventoryService {
     private final InventoryMapper inventoryMapper;
     private final InventoryValidationService validationService;
     private final InventoryConversionService conversionService;
+    private final SimpMessagingTemplate messagingTemplate;
 
     @Override
     @Transactional
@@ -232,6 +236,9 @@ public class InventoryServiceImpl implements InventoryService {
             existing.setQuantity(request.getQuantity());
             log.debug("Cantidad actualizada: {}", request.getQuantity());
         }
+        if (request.getMinStock() != null) {
+            existing.setMinStock(request.getMinStock());
+        }
         if (request.getType() != null) {
             existing.setType(request.getType());
         }
@@ -311,6 +318,32 @@ public class InventoryServiceImpl implements InventoryService {
         if (inventoryRepository.deductQuantity(inventoryId, quantityInInventoryUnit) == 0) {
             throw new IllegalArgumentException("Stock insuficiente de " + inventory.getName());
         }
+        notifyIfLow(inventory, quantityInInventoryUnit);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<InventoryResponseDto> findLowStock() {
+        return inventoryMapper.toDto(inventoryRepository.findLowStock());
+    }
+
+    /** Avisa al cruzar el mínimo y al agotarse, no en cada venta intermedia. */
+    private void notifyIfLow(InventoryModel inventory, BigDecimal deducted) {
+        // La entidad puede tener la cantidad anterior: el descuento va directo a la base
+        BigDecimal left = inventoryRepository.getQuantityById(inventory.getId()).orElseThrow();
+        BigDecimal minimum = inventory.getMinStock();
+        boolean crossedMinimum = left.compareTo(minimum) <= 0 && left.add(deducted).compareTo(minimum) > 0;
+        if (!crossedMinimum && left.signum() > 0) return;
+
+        WsStockEvent event = new WsStockEvent("STOCK_LOW", inventory.getId(), inventory.getName(),
+                left.stripTrailingZeros(), inventory.getUnitOfMeasure());
+        AfterCommit.run(() -> {
+            try {
+                messagingTemplate.convertAndSend("/topic/inventory", event);
+            } catch (Exception e) {
+                log.warn("No se pudo avisar el stock bajo: {}", e.getMessage());
+            }
+        });
     }
 
     @Override
