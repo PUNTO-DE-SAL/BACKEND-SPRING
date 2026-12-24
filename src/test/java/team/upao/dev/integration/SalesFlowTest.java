@@ -63,8 +63,9 @@ class SalesFlowTest extends PostgresTest {
         for (String table : List.of("vouchers", "payments", "product_order", "order_employee", "orders", "cash_shift", "tokens", "wallet_qr")) {
             db.update("DELETE FROM " + table);
         }
-        db.update("UPDATE tables SET status = 'AVAILABLE'");
-        db.update("UPDATE inventory SET quantity = 100000");
+        db.update("DELETE FROM tables WHERE id > 10");
+        db.update("UPDATE tables SET status = 'AVAILABLE', is_active = true, number = id::text, capacity = 4, floor = 1");
+        db.update("UPDATE inventory SET quantity = 100000, min_stock = 0");
         db.update("UPDATE product SET price = CASE id WHEN 1 THEN 5 WHEN 4 THEN 3 ELSE 10 END WHERE id IN (1, 4, 6)");
         db.update("UPDATE \"user\" SET password = ?, is_active = true WHERE username = 'admin'", encoder.encode(PASSWORD));
 
@@ -564,6 +565,237 @@ class SalesFlowTest extends PostgresTest {
         assertNotNull(event);
         assertTrue(event.contains(id), event);
         listener.disconnect();
+    }
+
+    // ── Mesas ────────────────────────────────────────────────────────
+
+    private static String table(String number, int capacity, int floor) {
+        return "{\"number\":\"" + number + "\",\"capacity\":" + capacity + ",\"floor\":" + floor + "}";
+    }
+
+    private List<String> tableNumbers() throws Exception {
+        Response tables = call("GET", "/tables?limit=50", null, mesero);
+        assertEquals(200, tables.status(), tables.text());
+        List<String> numbers = new java.util.ArrayList<>();
+        tables.body().get("content").forEach(node -> numbers.add(node.get("number").asString()));
+        return numbers;
+    }
+
+    @Test
+    void onlyManagersCanChangeTables() throws Exception {
+        for (String token : List.of(mesero, cajero, cocinero)) {
+            assertEquals(403, call("POST", "/tables", table("11", 4, 1), token).status());
+            assertEquals(403, call("PUT", "/tables/1", table("1", 6, 1), token).status());
+            assertEquals(403, call("DELETE", "/tables/1", null, token).status());
+        }
+        assertEquals(201, call("POST", "/tables", table("11", 4, 1), staff("GERENTE")).status());
+    }
+
+    @Test
+    void tablesAreCreatedEditedAndListedByNumber() throws Exception {
+        Response created = call("POST", "/tables", table("11", 6, 2), admin);
+        assertEquals(201, created.status(), created.text());
+        assertEquals("AVAILABLE", created.body().get("status").asString());
+        assertEquals("11", tableNumbers().getLast());
+        assertEquals("2", tableNumbers().get(1));
+
+        Response edited = call("PUT", "/tables/" + created.body().get("id").asLong(), table("25", 8, 3), admin);
+        assertEquals(200, edited.status(), edited.text());
+        assertEquals("25", edited.body().get("number").asString());
+        assertEquals(8, edited.body().get("capacity").asInt());
+        assertEquals(3, edited.body().get("floor").asInt());
+
+        assertEquals(1, call("GET", "/tables?status=AVAILABLE&limit=1", null, mesero).body().get("content").size());
+    }
+
+    @Test
+    void tableNumberMustBeValidAndUnique() throws Exception {
+        assertEquals(409, call("POST", "/tables", table("1", 4, 1), admin).status());
+        assertEquals(409, call("PUT", "/tables/2", table("1", 4, 1), admin).status());
+        assertEquals(200, call("PUT", "/tables/2", table("2", 5, 1), admin).status());
+        for (String body : List.of(table("0", 4, 1), table("A1", 4, 1), table("", 4, 1), table("11", 0, 1), table("11", 4, 0), "{}")) {
+            assertEquals(400, call("POST", "/tables", body, admin).status(), body);
+        }
+    }
+
+    @Test
+    void editingATableKeepsItOccupied() throws Exception {
+        createOrder(1, item(SEGUNDO, 1));
+        Response edited = call("PUT", "/tables/1",
+                "{\"number\":\"1\",\"capacity\":6,\"floor\":1,\"status\":\"AVAILABLE\"}", admin);
+        assertEquals(200, edited.status(), edited.text());
+        assertEquals("OCCUPIED", edited.body().get("status").asString());
+    }
+
+    @Test
+    void tableWithOpenOrderCannotBeDeleted() throws Exception {
+        String id = createOrder(1, item(SEGUNDO, 1));
+        Response rejected = call("DELETE", "/tables/1", null, admin);
+        assertEquals(409, rejected.status());
+        assertTrue(rejected.text().contains("pedido abierto"), rejected.text());
+
+        // Pagado: la mesa se retira, conserva su historial y su número queda libre
+        db.update("UPDATE orders SET order_status = 'PAID' WHERE id = ?", id);
+        assertEquals(200, call("DELETE", "/tables/1", null, admin).status());
+        assertFalse(tableNumbers().contains("1"));
+        assertEquals("1", call("GET", "/orders/" + id, null, cajero).body().get("tableNumber").asString());
+        assertEquals(409, call("POST", "/orders/create", order(1, item(SEGUNDO, 1)), mesero).status());
+        assertEquals(404, call("DELETE", "/tables/1", null, admin).status());
+        assertEquals(201, call("POST", "/tables", table("1", 4, 1), admin).status());
+    }
+
+    @Test
+    void unusedTableIsRemovedForGood() throws Exception {
+        long id = call("POST", "/tables", table("11", 4, 1), admin).body().get("id").asLong();
+        assertEquals(200, call("DELETE", "/tables/" + id, null, admin).status());
+        assertEquals(0, db.queryForObject("SELECT COUNT(*) FROM tables WHERE id = ?", Integer.class, id));
+    }
+
+    @Test
+    void ordersShowAndAreSearchedByTableNumberNotId() throws Exception {
+        assertEquals(200, call("PUT", "/tables/3", table("50", 4, 1), admin).status());
+        Response created = call("POST", "/orders/create", order(3, item(SEGUNDO, 1)), mesero);
+        assertEquals("50", created.body().get("tableNumber").asString());
+
+        assertEquals(1, call("GET", "/orders/by-table-number/50", null, mesero).body().get("totalElements").asInt());
+        assertEquals(0, call("GET", "/orders/by-table-number/3", null, mesero).body().get("totalElements").asInt());
+    }
+
+    // ── Personal ─────────────────────────────────────────────────────
+
+    private static String person(String username, String role, boolean active, String password) {
+        return "{\"name\":\"Ana\",\"lastname\":\"Ríos\",\"phone\":\"+51911222333\",\"username\":\"" + username
+                + "\",\"email\":\"ana.rios@test.com\",\"role\":\"" + role + "\",\"active\":" + active
+                + ",\"password\":" + (password == null ? "null" : "\"" + password + "\"") + "}";
+    }
+
+    private long createAna() throws Exception {
+        db.update("DELETE FROM tokens WHERE user_id IN (SELECT id FROM \"user\" WHERE email = 'ana.rios@test.com')");
+        db.update("DELETE FROM employees WHERE user_id IN (SELECT id FROM \"user\" WHERE email = 'ana.rios@test.com')");
+        db.update("DELETE FROM persons WHERE phone = '+51911222333'");
+        db.update("DELETE FROM \"user\" WHERE email = 'ana.rios@test.com'");
+        Response created = call("POST", "/staff", person("ana.rios", "MESERO", true, PASSWORD), admin);
+        assertEquals(201, created.status(), created.text());
+        assertFalse(created.text().contains("password"));
+        return created.body().get("id").asLong();
+    }
+
+    @Test
+    void onlyAdministratorsManageStaff() throws Exception {
+        for (String token : List.of(mesero, cajero, cocinero, staff("GERENTE"))) {
+            assertEquals(403, call("GET", "/staff", null, token).status());
+            assertEquals(403, call("POST", "/staff", person("intruso", "ADMINISTRADOR", true, PASSWORD), token).status());
+            assertEquals(403, call("PUT", "/staff/1", person("intruso", "ADMINISTRADOR", true, null), token).status());
+        }
+        assertEquals(200, call("GET", "/staff", null, admin).status());
+    }
+
+    @Test
+    void createsAccountsForEveryRole() throws Exception {
+        for (String role : List.of("MESERO", "CAJERO", "COCINERO", "GERENTE", "ADMINISTRADOR")) {
+            createAna();
+            db.update("DELETE FROM employees WHERE user_id IN (SELECT id FROM \"user\" WHERE email = 'ana.rios@test.com')");
+            db.update("DELETE FROM persons WHERE phone = '+51911222333'");
+            db.update("DELETE FROM \"user\" WHERE email = 'ana.rios@test.com'");
+            Response created = call("POST", "/staff", person("ana.rios", role, true, PASSWORD), admin);
+            assertEquals(201, created.status(), created.text());
+            assertEquals(role, created.body().get("role").asString());
+            assertEquals(role, login("ana.rios").at("/user/role").asString());
+        }
+    }
+
+    @Test
+    void changingStaffAccessClosesTheirSessions() throws Exception {
+        long id = createAna();
+        String token = login("ana.rios").at("/tokens/accessToken").asString();
+        assertEquals(403, call("GET", "/payments", null, token).status());
+
+        // Sin cambios de acceso, su sesión sigue
+        assertEquals(200, call("PUT", "/staff/" + id, person("ana.rios", "MESERO", true, null), admin).status());
+        assertEquals(200, call("GET", "/tables", null, token).status());
+
+        Response promoted = call("PUT", "/staff/" + id, person("ana.rios", "CAJERO", true, ""), admin);
+        assertEquals("CAJERO", promoted.body().get("role").asString(), promoted.text());
+        assertEquals(401, call("GET", "/tables", null, token).status());
+        token = login("ana.rios").at("/tokens/accessToken").asString();
+        assertEquals(200, call("GET", "/payments", null, token).status());
+
+        assertEquals(200, call("PUT", "/staff/" + id, person("ana.rios", "CAJERO", false, null), admin).status());
+        assertEquals(401, call("GET", "/payments", null, token).status());
+        assertEquals(400, call("POST", "/auth/login", credentials("ana.rios"), null).status());
+    }
+
+    @Test
+    void staffDataIsValidatedAndUnique() throws Exception {
+        createAna();
+        assertEquals(409, call("POST", "/staff", person("ana.rios2", "MESERO", true, PASSWORD), admin).status());
+        assertEquals(400, call("POST", "/staff", person("ana", "MESERO", true, PASSWORD), admin).status());
+        String other = person("otra.ana", "MESERO", true, "%").replace("+51911222333", "+51911222334").replace("ana.rios@", "otra@");
+        for (String weak : List.of("corta1!", "sinmayuscula1!", "Sin espacios 1!")) {
+            assertEquals(400, call("POST", "/staff", other.replace("\"%\"", "\"" + weak + "\""), admin).status(), weak);
+        }
+        assertEquals(400, call("POST", "/staff", other.replace("\"%\"", "null"), admin).status());
+    }
+
+    @Test
+    void administratorCannotLoseTheirOwnAccess() throws Exception {
+        JsonNode me = null;
+        for (JsonNode person : call("GET", "/staff", null, admin).body()) {
+            if (person.get("username").asString().equals("admin")) me = person;
+        }
+        assertNotNull(me);
+        String body = "{\"name\":\"Admin\",\"lastname\":\"Test\",\"phone\":\"" + me.get("phone").asString() + "\",\"username\":\"admin\",\"email\":\""
+                + me.get("email").asString() + "\",\"role\":\"ADMINISTRADOR\",\"active\":true}";
+        String path = "/staff/" + me.get("id").asLong();
+        assertEquals(200, call("PUT", path, body, admin).status());
+        assertEquals(409, call("PUT", path, body.replace("ADMINISTRADOR", "MESERO"), admin).status());
+        assertEquals(409, call("PUT", path, body.replace("\"active\":true", "\"active\":false"), admin).status());
+        assertEquals(200, call("GET", "/staff", null, admin).status());
+    }
+
+    // ── Intentos de login ────────────────────────────────────────────
+
+    @Test
+    void repeatedWrongPasswordsAreBlocked() throws Exception {
+        String wrong = "{\"username\":\"nadie.existe\",\"password\":\"Equivocada1!\"}";
+        for (int i = 0; i < 5; i++) assertEquals(400, call("POST", "/auth/login", wrong, null).status());
+        Response blocked = call("POST", "/auth/login", wrong, null);
+        assertEquals(429, blocked.status());
+        assertTrue(blocked.text().contains("Demasiados intentos"), blocked.text());
+        login("test_cajero");
+    }
+
+    // ── Stock mínimo ─────────────────────────────────────────────────
+
+    @Test
+    void lowStockIsListedAndAnnouncedOnce() throws Exception {
+        long drink = db.queryForObject("SELECT inventory_id FROM product_inventory WHERE product_id = ?", Long.class, BEBIDA);
+        assertEquals(0, call("GET", "/inventory/low-stock", null, cocinero).body().size());
+        assertEquals(403, call("GET", "/inventory/low-stock", null, mesero).status());
+        assertEquals(400, call("PUT", "/inventory/" + drink, "{\"minStock\":-1}", admin).status());
+        assertEquals(200, call("PUT", "/inventory/" + drink, "{\"quantity\":10,\"minStock\":8}", admin).status());
+
+        BlockingQueue<String> events = new ArrayBlockingQueue<>(10);
+        StompSession listener = connect(cocinero);
+        subscribe(listener, "/topic/inventory", events);
+        createOrder(1, item(BEBIDA, 1));
+        assertNull(events.poll(1, TimeUnit.SECONDS));
+        createOrder(2, item(BEBIDA, 1));
+        String event = events.poll(5, TimeUnit.SECONDS);
+        assertNotNull(event);
+        assertTrue(event.contains("STOCK_LOW"), event);
+        createOrder(3, item(BEBIDA, 1));
+        assertNull(events.poll(1, TimeUnit.SECONDS));
+        createOrder(4, item(BEBIDA, 7));
+        event = events.poll(5, TimeUnit.SECONDS);
+        assertNotNull(event);
+        assertTrue(event.contains("\"quantity\":0"), event);
+        listener.disconnect();
+
+        JsonNode low = call("GET", "/inventory/low-stock", null, cocinero).body();
+        assertEquals(1, low.size());
+        assertEquals(0, low.get(0).get("quantity").asInt());
+        assertEquals(8, call("GET", "/products/" + BEBIDA, null, mesero).body().get("minStock").asInt());
     }
 
     // ── Utilidades ───────────────────────────────────────────────────
