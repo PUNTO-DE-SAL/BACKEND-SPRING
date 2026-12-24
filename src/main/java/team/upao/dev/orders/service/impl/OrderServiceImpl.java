@@ -8,7 +8,6 @@ import org.springframework.security.core.Authentication;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -46,8 +45,8 @@ import team.upao.dev.orders.model.OrderEmployeeModel;
 import team.upao.dev.orders.model.OrderModel;
 import team.upao.dev.orders.repository.IOrderRepository;
 import team.upao.dev.orders.service.OrderService;
+import team.upao.dev.orders.utils.OrderPricing;
 import team.upao.dev.products.dto.ProductOrderRequestDto;
-import team.upao.dev.products.enums.ProductTypeEnum;
 import team.upao.dev.products.model.ProductModel;
 import team.upao.dev.products.model.ProductOrderModel;
 import team.upao.dev.products.service.ProductService;
@@ -72,54 +71,8 @@ public class OrderServiceImpl implements OrderService {
     private final InventoryService inventoryService;
     private final SimpMessagingTemplate messagingTemplate;
 
-    private BigDecimal resolveUnitPrice(ProductOrderModel productOrderModel) {
-        if (productOrderModel == null) return BigDecimal.ZERO;
-
-        if (productOrderModel.getUnitPrice() != null) {
-            return BigDecimal.valueOf(productOrderModel.getUnitPrice());
-        }
-
-        if (productOrderModel.getProduct() != null && productOrderModel.getProduct().getPrice() != null) {
-            Double price = productOrderModel.getProduct().getPrice();
-            return BigDecimal.valueOf(price);
-        }
-
-        return BigDecimal.ZERO;
-    }
-
     private double calculateOrderPrice(List<ProductOrderModel> productOrders) {
-        if (productOrders == null || productOrders.isEmpty()) return 0.0;
-
-        BigDecimal total = BigDecimal.ZERO;
-        List<BigDecimal> startersPrices = new ArrayList<>();
-        int segundosUnits = 0;
-
-        for (ProductOrderModel productOrderModel : productOrders) {
-            if (productOrderModel == null) continue;
-
-            final int qty = productOrderModel.getQuantity() == null ? 0 : productOrderModel.getQuantity();
-            final BigDecimal price = resolveUnitPrice(productOrderModel);
-            final String typeName = productOrderModel.getProduct() != null && productOrderModel.getProduct().getProductType() != null
-                    ? Optional.ofNullable(productOrderModel.getProduct().getProductType().getName()).orElse("")
-                    : "";
-
-            if (ProductTypeEnum.SEGUNDOS.name().equalsIgnoreCase(typeName)) {
-                segundosUnits += qty;
-                total = total.add(price.multiply(BigDecimal.valueOf(qty)));
-            } else if (ProductTypeEnum.ENTRADAS.name().equalsIgnoreCase(typeName)) {
-                startersPrices.addAll(Collections.nCopies(qty, price));
-            } else {
-                total = total.add(price.multiply(BigDecimal.valueOf(qty)));
-            }
-        }
-
-        startersPrices.sort(Comparator.reverseOrder());
-        final int startersToCollect = Math.max(0, startersPrices.size() - segundosUnits);
-        for (int i = 0; i < startersToCollect; i++) {
-            total = total.add(startersPrices.get(i));
-        }
-
-        return total.doubleValue();
+        return OrderPricing.total(productOrders).doubleValue();
     }
 
     /**
