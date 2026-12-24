@@ -2,6 +2,9 @@ package team.upao.dev.integration;
 
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import okhttp3.mockwebserver.MockResponse;
+import okhttp3.mockwebserver.QueueDispatcher;
+import okhttp3.mockwebserver.RecordedRequest;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -14,10 +17,16 @@ import org.springframework.messaging.simp.stomp.StompHeaders;
 import org.springframework.messaging.simp.stomp.StompSession;
 import org.springframework.messaging.simp.stomp.StompSessionHandlerAdapter;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.web.socket.WebSocketHttpHeaders;
 import org.springframework.web.socket.client.standard.StandardWebSocketClient;
 import org.springframework.web.socket.messaging.WebSocketStompClient;
+import team.upao.dev.common.utils.BusinessTime;
 import team.upao.dev.integrations.culqi.dto.CulqiOrderRequestDto;
+import team.upao.dev.vouchers.config.BillingSettings;
+import team.upao.dev.vouchers.enums.IgvPlan;
+import team.upao.dev.vouchers.enums.VoucherType;
+import team.upao.dev.vouchers.service.VoucherService;
 
 import java.lang.reflect.Type;
 import java.net.URI;
@@ -26,8 +35,10 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.time.format.DateTimeFormatter;
 import java.util.Base64;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
@@ -51,6 +62,8 @@ class SalesFlowTest extends PostgresTest {
     private final ObjectMapper json = new ObjectMapper();
 
     @Autowired JdbcTemplate db;
+    @Autowired VoucherService voucherService;
+    @Autowired BillingSettings billing;
     @Autowired PasswordEncoder encoder;
     @Value("${local.server.port}") int port;
 
@@ -60,6 +73,8 @@ class SalesFlowTest extends PostgresTest {
 
     @BeforeEach
     void setUp() throws Exception {
+        NUBEFACT.setDispatcher(new QueueDispatcher());
+        while (NUBEFACT.takeRequest(1, TimeUnit.MILLISECONDS) != null) { /* pedidos de la prueba anterior */ }
         for (String table : List.of("vouchers", "payments", "product_order", "order_employee", "orders", "cash_shift", "tokens", "wallet_qr")) {
             db.update("DELETE FROM " + table);
         }
@@ -468,17 +483,342 @@ class SalesFlowTest extends PostgresTest {
         assertEquals("DELIVERED", orderStatus(id));
     }
 
-    @Test
-    void voucherIsLinkedToItsPayment() throws Exception {
-        String id = deliveredOrder();
-        long paymentId = payCash(id).body().get("id").asLong();
-        when(nubefactClient.sendReceipt(any())).thenReturn(ResponseEntity.ok("{\"serie\":\"B001\",\"numero\":1,\"enlace_del_pdf\":\"http://x\",\"aceptada_por_sunat\":true}"));
+    // ── Comprobantes ─────────────────────────────────────────────────
 
-        Response sent = call("POST", "/nubefact/receipt", "{\"serie\":\"B001\",\"numero\":1,\"paymentId\":" + paymentId
-                + ",\"sunat_transaction\":1,\"cliente_numero_de_documento\":\"12345678\",\"cliente_denominacion\":\"Cliente\",\"cliente_direccion\":\"-\","
-                + "\"cliente_email\":\"a@b.com\",\"fecha_de_emision\":\"23-12-2026\",\"total_gravada\":8.47,\"total_igv\":1.53,\"total\":10,\"items\":[]}", cajero);
-        assertEquals(200, sent.status(), sent.text());
-        assertEquals(paymentId, db.queryForObject("SELECT payment_id FROM vouchers", Long.class));
+    private static final String ACCEPTED = "{\"aceptada_por_sunat\":true,\"enlace_del_pdf\":\"http://x/1.pdf\",\"sunat_responsecode\":\"0\"}";
+    private static final String WAITING = "{\"aceptada_por_sunat\":false,\"enlace_del_pdf\":\"http://x/1.pdf\",\"sunat_responsecode\":null,\"sunat_soap_error\":\"\"}";
+
+    private void nubefactReplies(int status, String body) {
+        NUBEFACT.enqueue(new MockResponse().setResponseCode(status).setBody(body).setHeader("Content-Type", "application/json"));
+    }
+
+    private void nubefactError(int code) {
+        nubefactReplies(400, "{\"errors\":\"motivo " + code + "\",\"codigo\":" + code + "}");
+    }
+
+    private JsonNode sentToNubefact() throws Exception {
+        RecordedRequest request = NUBEFACT.takeRequest(5, TimeUnit.SECONDS);
+        assertNotNull(request, "no se llamó a Nubefact");
+        return json.readTree(request.getBody().readUtf8());
+    }
+
+    private Response issue(long paymentId, String type, Long customerId) throws Exception {
+        return call("POST", "/vouchers", "{\"paymentId\":" + paymentId + ",\"type\":\"" + type + "\",\"customerId\":" + customerId + "}", cajero);
+    }
+
+    private long paidOrder(String... items) throws Exception {
+        int table = db.queryForObject("SELECT MIN(id) FROM tables WHERE status = 'AVAILABLE'", Integer.class);
+        String id = createOrder(table, items);
+        advance(id, "DELIVERED");
+        return payCash(id).body().get("id").asLong();
+    }
+
+    private long customer(String document, String address) {
+        db.update("DELETE FROM customers WHERE document_number = ?", document);
+        Long id = db.queryForObject("INSERT INTO persons (name, lastname, active, created_at, updated_at) VALUES ('Ana', 'Prueba', true, now(), now()) RETURNING id", Long.class);
+        db.update("INSERT INTO customers (id, document_number, document_type, complete_address) VALUES (?, ?, ?, ?)",
+                id, document, document.length() == 11 ? "RUC" : "DNI", address);
+        return id;
+    }
+
+    private String voucherStatus(long id) {
+        return db.queryForObject("SELECT status FROM vouchers WHERE id = ?", String.class, id);
+    }
+
+    @Test
+    void receiptWithoutCustomerChargesOnlyWhatWasPaid() throws Exception {
+        long payment = paidOrder(item(SEGUNDO, 1), item(ENTRADA, 2));
+        nubefactReplies(200, ACCEPTED);
+        Response issued = issue(payment, "RECEIPT", null);
+        assertEquals(201, issued.status(), issued.text());
+        assertEquals("ACCEPTED", issued.body().get("status").asString());
+        assertEquals(payment, issued.body().get("paymentId").asLong());
+
+        JsonNode sent = sentToNubefact();
+        assertEquals("generar_comprobante", sent.get("operacion").asString());
+        assertEquals(2, sent.get("tipo_de_comprobante").asInt());
+        assertEquals("BBB1", sent.get("serie").asString());
+        assertEquals(1, sent.get("numero").asInt());
+        assertTrue(sent.get("cliente_tipo_de_documento").isString());
+        assertEquals("-", sent.get("cliente_tipo_de_documento").asString());
+        assertTrue(sent.get("enviar_automaticamente_a_la_sunat").asBoolean());
+        assertFalse(sent.get("enviar_automaticamente_al_cliente").asBoolean());
+        assertFalse(sent.has("cliente_email"));
+        assertEquals(BusinessTime.today().format(DateTimeFormatter.ofPattern("dd-MM-yyyy")), sent.get("fecha_de_emision").asString());
+
+        // La primera entrada va con el segundo; la otra se cobra
+        assertEquals(2, sent.get("items").size());
+        assertEquals(1, sent.at("/items/1/cantidad").asInt());
+        assertEquals(15.0, sent.get("total").asDouble());
+        assertEquals(15.0, sent.get("total_gravada").asDouble() + sent.get("total_igv").asDouble(), 0.001);
+        double rate = IgvPlan.RESTAURANTE_MYPE.rateOn(BusinessTime.today()).doubleValue();
+        assertEquals(rate, sent.get("porcentaje_de_igv").asDouble());
+        assertEquals(15 / (1 + rate / 100), sent.get("total_gravada").asDouble(), 0.011);
+    }
+
+    @Test
+    void paymentHasASingleActiveVoucherAndCannotBeDeleted() throws Exception {
+        long payment = paidOrder(item(SEGUNDO, 1));
+        nubefactReplies(200, ACCEPTED);
+        assertEquals(201, issue(payment, "RECEIPT", null).status());
+
+        Response repeated = issue(payment, "RECEIPT", null);
+        assertEquals(409, repeated.status());
+        assertTrue(repeated.text().contains("ya tiene un comprobante"), repeated.text());
+        Response deleted = call("DELETE", "/payments/" + payment, null, admin);
+        assertEquals(409, deleted.status());
+        assertTrue(deleted.text().contains("anúlalo"), deleted.text());
+    }
+
+    @Test
+    void invoiceNeedsRucAndAddress() throws Exception {
+        long payment = paidOrder(item(SEGUNDO, 1));
+        assertEquals(400, issue(payment, "INVOICE", null).status());
+        assertEquals(400, issue(payment, "INVOICE", customer("12345678", "Av. Uno 1")).status());
+        assertEquals(400, issue(payment, "INVOICE", customer("20123456789", null)).status());
+        assertEquals(0, db.queryForObject("SELECT COUNT(*) FROM vouchers", Integer.class));
+
+        nubefactReplies(200, WAITING);
+        Response issued = issue(payment, "INVOICE", customer("20123456789", "Av. Uno 1"));
+        assertEquals("SENT", issued.body().get("status").asString(), issued.text());
+        JsonNode sent = sentToNubefact();
+        assertEquals("FFF1", sent.get("serie").asString());
+        assertEquals(1, sent.get("tipo_de_comprobante").asInt());
+        assertEquals("6", sent.get("cliente_tipo_de_documento").asString());
+        assertEquals("20123456789", sent.get("cliente_numero_de_documento").asString());
+    }
+
+    @Test
+    void largeReceiptMustIdentifyTheCustomer() throws Exception {
+        long payment = paidOrder(item(SEGUNDO, 70));
+        Response rejected = issue(payment, "RECEIPT", null);
+        assertEquals(400, rejected.status());
+        assertTrue(rejected.text().contains("700"), rejected.text());
+        nubefactReplies(200, ACCEPTED);
+        assertEquals(201, issue(payment, "RECEIPT", customer("12345678", null)).status());
+        assertEquals("1", sentToNubefact().get("cliente_tipo_de_documento").asString());
+    }
+
+    @Test
+    void rejectedVoucherFreesItsNumber() throws Exception {
+        long payment = paidOrder(item(SEGUNDO, 1));
+        nubefactError(21);
+        Response rejected = issue(payment, "RECEIPT", null);
+        assertEquals(400, rejected.status());
+        assertTrue(rejected.text().contains("motivo 21"), rejected.text());
+        nubefactReplies(200, ACCEPTED);
+        assertEquals("1", issue(payment, "RECEIPT", null).body().get("number").asString());
+        // El pago sigue intacto: borrar la reserva no lo arrastra
+        assertEquals(1, db.queryForObject("SELECT COUNT(*) FROM payments WHERE id = ?", Integer.class, payment));
+    }
+
+    @Test
+    void numberTakenOutsideTheSystemIsNotAdopted() throws Exception {
+        nubefactError(23);
+        Response rejected = issue(paidOrder(item(SEGUNDO, 1)), "RECEIPT", null);
+        assertEquals(409, rejected.status());
+        assertTrue(rejected.text().contains("BBB1-1 ya existe"), rejected.text());
+        assertEquals(0, db.queryForObject("SELECT COUNT(*) FROM vouchers", Integer.class));
+    }
+
+    @Test
+    void unansweredVoucherIsCheckedBeforeSendingAgain() throws Exception {
+        long payment = paidOrder(item(SEGUNDO, 1));
+        nubefactReplies(500, "caído");
+        Response pending = issue(payment, "RECEIPT", null);
+        assertEquals("PENDING", pending.body().get("status").asString(), pending.text());
+        assertEquals("generar_comprobante", sentToNubefact().get("operacion").asString());
+        assertEquals(409, issue(payment, "RECEIPT", null).status());
+        String refresh = "/vouchers/" + pending.body().get("id").asLong() + "/refresh";
+
+        // La venta siguiente no reutiliza el número en duda
+        nubefactReplies(200, ACCEPTED);
+        assertEquals("2", issue(paidOrder(item(SEGUNDO, 1)), "RECEIPT", null).body().get("number").asString());
+        sentToNubefact();
+
+        // No había llegado: se reenvía con su mismo número
+        nubefactError(24);
+        nubefactReplies(200, ACCEPTED);
+        assertEquals("ACCEPTED", call("POST", refresh, null, cajero).body().get("status").asString());
+        assertEquals("consultar_comprobante", sentToNubefact().get("operacion").asString());
+        JsonNode resent = sentToNubefact();
+        assertEquals("generar_comprobante", resent.get("operacion").asString());
+        assertEquals(1, resent.get("numero").asInt());
+    }
+
+    @Test
+    void unansweredVoucherThatArrivedIsNotSentTwice() throws Exception {
+        nubefactReplies(500, "caído");
+        long id = issue(paidOrder(item(SEGUNDO, 1)), "RECEIPT", null).body().get("id").asLong();
+        sentToNubefact();
+        nubefactReplies(200, ACCEPTED.replace("}", ",\"cadena_para_codigo_qr\":\"20|03|BBB1|000001|0.95|10.00|24/12/2026|-|-|\"}"));
+        voucherService.refreshWaiting();
+        assertEquals("ACCEPTED", voucherStatus(id));
+        assertEquals("consultar_comprobante", sentToNubefact().get("operacion").asString());
+        assertNull(NUBEFACT.takeRequest(200, TimeUnit.MILLISECONDS));
+    }
+
+    @Test
+    void unansweredVoucherDoesNotAdoptAnotherSale() throws Exception {
+        long payment = paidOrder(item(SEGUNDO, 1));
+        nubefactReplies(500, "caído");
+        long id = issue(payment, "RECEIPT", null).body().get("id").asLong();
+        nubefactReplies(200, ACCEPTED.replace("}", ",\"cadena_para_codigo_qr\":\"20|03|BBB1|000001|8|88.00|24/12/2026|-|-|\"}"));
+        assertEquals("REJECTED", call("POST", "/vouchers/" + id + "/refresh", null, cajero).body().get("status").asString());
+        nubefactReplies(200, ACCEPTED);
+        assertEquals("2", issue(payment, "RECEIPT", null).body().get("number").asString());
+    }
+
+    @Test
+    void sunatRejectionIsShownAndAllowsAnotherVoucher() throws Exception {
+        long payment = paidOrder(item(SEGUNDO, 1));
+        nubefactReplies(200, WAITING);
+        long id = issue(payment, "RECEIPT", null).body().get("id").asLong();
+        nubefactReplies(200, "{\"aceptada_por_sunat\":false,\"sunat_responsecode\":\"2800\",\"sunat_description\":\"Documento errado\"}");
+        JsonNode refreshed = call("POST", "/vouchers/" + id + "/refresh", null, cajero).body();
+        assertEquals("REJECTED", refreshed.get("status").asString());
+        assertEquals("Documento errado", refreshed.get("sunatMessage").asString());
+        nubefactReplies(200, ACCEPTED);
+        assertEquals("2", issue(payment, "RECEIPT", null).body().get("number").asString());
+    }
+
+    @Test
+    void managersVoidVouchersAndThenThePaymentCanBeDeleted() throws Exception {
+        long payment = paidOrder(item(SEGUNDO, 1));
+        nubefactReplies(200, ACCEPTED);
+        long id = issue(payment, "RECEIPT", null).body().get("id").asLong();
+        sentToNubefact();
+        String path = "/vouchers/" + id + "/void";
+        assertEquals(403, call("POST", path, "{\"reason\":\"Error\"}", cajero).status());
+        assertEquals(400, call("POST", path, "{\"reason\":\" \"}", admin).status());
+
+        // Fuera de plazo: sigue vigente
+        nubefactError(22);
+        assertEquals(400, call("POST", path, "{\"reason\":\"Error de caja\"}", admin).status());
+        assertEquals("ACCEPTED", voucherStatus(id));
+        sentToNubefact();
+
+        nubefactReplies(200, "{\"aceptada_por_sunat\":false,\"sunat_ticket_numero\":\"1\"}");
+        assertEquals("VOIDING", call("POST", path, "{\"reason\":\"Error de caja\"}", admin).body().get("status").asString());
+        JsonNode sent = sentToNubefact();
+        assertEquals("generar_anulacion", sent.get("operacion").asString());
+        assertEquals("Error de caja", sent.get("motivo").asString());
+        assertEquals(409, call("DELETE", "/payments/" + payment, null, admin).status());
+
+        nubefactReplies(200, "{\"aceptada_por_sunat\":true}");
+        assertEquals("VOIDED", call("POST", "/vouchers/" + id + "/refresh", null, cajero).body().get("status").asString());
+        assertEquals("consultar_anulacion", sentToNubefact().get("operacion").asString());
+
+        assertEquals(200, call("DELETE", "/payments/" + payment, null, admin).status());
+        JsonNode kept = call("GET", "/vouchers", null, cajero).body().at("/content/0");
+        assertEquals("VOIDED", kept.get("status").asString());
+        assertTrue(kept.get("paymentId").isNull());
+    }
+
+    @Test
+    void simultaneousVouchersNeverShareANumber() throws Exception {
+        List<Long> payments = List.of(paidOrder(item(SEGUNDO, 1)), paidOrder(item(SEGUNDO, 1)), paidOrder(item(SEGUNDO, 1)), paidOrder(item(SEGUNDO, 1)));
+        payments.forEach(payment -> nubefactReplies(200, ACCEPTED));
+        try (var pool = Executors.newFixedThreadPool(4)) {
+            List<Callable<Integer>> calls = payments.stream()
+                    .<Callable<Integer>>map(payment -> () -> issue(payment, "RECEIPT", null).status()).toList();
+            for (var result : pool.invokeAll(calls)) assertEquals(201, result.get());
+        }
+        assertEquals(List.of("1", "2", "3", "4"), db.queryForList("SELECT number FROM vouchers ORDER BY number", String.class));
+    }
+
+    @Test
+    void paymentsShowTheirVoucherAndWhichOnesNeedAttention() throws Exception {
+        long done = paidOrder(item(SEGUNDO, 1));
+        long missing = paidOrder(item(SEGUNDO, 1));
+        long stuck = paidOrder(item(SEGUNDO, 1));
+        nubefactReplies(200, ACCEPTED);
+        assertEquals(201, issue(done, "RECEIPT", null).status());
+        sentToNubefact();
+        nubefactReplies(500, "");
+        assertEquals("PENDING", issue(stuck, "RECEIPT", null).body().get("status").asString());
+        sentToNubefact();
+
+        JsonNode payment = call("GET", "/payments/" + done, null, cajero).body();
+        assertEquals("ACCEPTED", payment.at("/voucher/status").asString());
+        assertEquals("http://x/1.pdf", payment.at("/voucher/pdfUrl").asString());
+        assertTrue(call("GET", "/payments/" + missing, null, cajero).body().get("voucher").isNull());
+
+        assertEquals(List.of(missing), withoutVoucher(""));
+        assertEquals(List.of(missing), withoutVoucher("&status=paid&paymentType=CASH"));
+        assertEquals(List.of(), withoutVoucher("&paymentType=YAPE"));
+        assertEquals(3, call("GET", "/payments?limit=50", null, cajero).body().get("totalElements").asInt());
+
+        assertEquals(List.of(stuck), unresolved());
+        assertEquals(403, call("GET", "/vouchers/unresolved", null, mesero).status());
+
+        // Un rechazo avisa hasta que se emite otro, y mientras tanto el pago vuelve a figurar sin comprobante
+        db.update("UPDATE vouchers SET status = 'REJECTED' WHERE payment_id = ?", stuck);
+        assertEquals(List.of(stuck), unresolved());
+        assertEquals(Set.of(missing, stuck), Set.copyOf(withoutVoucher("")));
+        nubefactReplies(200, ACCEPTED);
+        assertEquals(201, issue(stuck, "RECEIPT", null).status());
+        sentToNubefact();
+        assertEquals(List.of(), unresolved());
+        assertEquals("ACCEPTED", call("GET", "/payments/" + stuck, null, cajero).body().at("/voucher/status").asString());
+    }
+
+    private List<Long> withoutVoucher(String filters) throws Exception {
+        return ids(call("GET", "/payments?limit=50&withoutVoucher=true" + filters, null, cajero).body().get("content"), "id");
+    }
+
+    private List<Long> unresolved() throws Exception {
+        return ids(call("GET", "/vouchers/unresolved", null, cajero).body(), "paymentId");
+    }
+
+    private static List<Long> ids(JsonNode items, String field) {
+        List<Long> ids = new java.util.ArrayList<>();
+        items.forEach(item -> ids.add(item.get(field).asLong()));
+        return ids;
+    }
+
+    @Test
+    void sellsWithoutIgvWithOrWithoutDni() throws Exception {
+        Object original = ReflectionTestUtils.getField(billing, "igvPlan");
+        String invoices = billing.series(VoucherType.INVOICE);
+        try {
+            ReflectionTestUtils.setField(billing, "invoiceSeries", "");
+            for (IgvPlan plan : List.of(IgvPlan.EXONERADO, IgvPlan.INAFECTO)) {
+                ReflectionTestUtils.setField(billing, "igvPlan", plan);
+                boolean exempt = plan == IgvPlan.EXONERADO;
+                nubefactReplies(200, ACCEPTED);
+                Long customer = exempt ? null : customer("12345678", null);
+                long payment = paidOrder(item(SEGUNDO, 2));
+                assertEquals(409, issue(payment, "INVOICE", customer).status());
+                Response issued = issue(payment, "RECEIPT", customer);
+                assertEquals(201, issued.status(), issued.text());
+                assertEquals(0.0, issued.body().get("totalIgv").asDouble());
+                assertEquals(20.0, issued.body().get("total").asDouble());
+
+                JsonNode sent = sentToNubefact();
+                assertEquals(20.0, sent.get(exempt ? "total_exonerada" : "total_inafecta").asDouble());
+                assertFalse(sent.has("total_gravada") || sent.has("total_igv") || sent.has(exempt ? "total_inafecta" : "total_exonerada"));
+                assertEquals(exempt ? 8 : 9, sent.at("/items/0/tipo_de_igv").asInt());
+                assertEquals(0.0, sent.at("/items/0/igv").asDouble());
+                assertEquals(10.0, sent.at("/items/0/valor_unitario").asDouble());
+                assertEquals(20.0, sent.at("/items/0/subtotal").asDouble());
+                assertEquals(exempt ? "-" : "1", sent.get("cliente_tipo_de_documento").asString());
+            }
+            assertEquals(0.0, call("GET", "/vouchers/settings", null, mesero).body().get("igvRate").asDouble());
+        } finally {
+            ReflectionTestUtils.setField(billing, "igvPlan", original);
+            ReflectionTestUtils.setField(billing, "invoiceSeries", invoices);
+        }
+    }
+
+    @Test
+    void everyoneCanReadTheIgvRate() throws Exception {
+        Response settings = call("GET", "/vouchers/settings", null, mesero);
+        assertEquals(200, settings.status(), settings.text());
+        assertTrue(settings.body().get("enabled").asBoolean());
+        assertFalse(settings.text().contains("token"));
+        assertEquals(401, call("GET", "/vouchers/settings", null, null).status());
+        assertEquals(403, call("GET", "/vouchers", null, mesero).status());
     }
 
     // ── Caja y reportes ──────────────────────────────────────────────
