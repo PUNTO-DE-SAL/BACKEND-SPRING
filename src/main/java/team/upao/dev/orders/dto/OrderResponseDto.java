@@ -22,10 +22,15 @@ public class OrderResponseDto {
 
     private Boolean paid;
 
-    @NotNull
+    /** Sin mesa en los pedidos que cobran una separación. */
     private Long tableId;
 
     private String tableNumber;
+
+    private Long separacionId;
+    private String customerName;
+
+    private Integer revision;
 
     private Integer totalItems;
 

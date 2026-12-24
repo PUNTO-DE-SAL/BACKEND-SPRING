@@ -21,7 +21,7 @@ public class InventoryRequestDto {
     private String name;  // Nombre del insumo o producto
 
     @NotNull(message = "La cantidad es requerida")
-    @DecimalMin(value = "0.01", message = "Debe ser mayor a 0")
+    @DecimalMin(value = "0", message = "La cantidad no puede ser negativa")
     private BigDecimal quantity;  // Cantidad disponible en inventario
 
     @NotNull(message = "El tipo es requerido")

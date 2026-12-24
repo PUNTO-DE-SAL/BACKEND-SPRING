@@ -17,6 +17,8 @@ import java.util.TimeZone;
  */
 @EnabledIfEnvironmentVariable(named = "TEST_DB_URL", matches = "jdbc:postgresql://.+_test")
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
+        // Las entidades deben coincidir con lo que crean las migraciones
+        "spring.jpa.hibernate.ddl-auto=validate",
         "jwt.secret.key=dGVzdC10ZXN0LXRlc3QtdGVzdC10ZXN0LXRlc3QtdGVzdC10ZXN0LXRlc3QtdGVzdA==",
         "nubefact.api.token=test", "app.billing.enabled=true", "app.billing.igv=RESTAURANTE_MYPE",
         "app.billing.receipt-series=BBB1", "app.billing.invoice-series=FFF1",

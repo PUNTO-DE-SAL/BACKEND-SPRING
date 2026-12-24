@@ -18,7 +18,7 @@ import java.time.Instant;
 @AllArgsConstructor
 public class WsProductEvent {
 
-    /** PRODUCT_AVAILABILITY */
+    /** PRODUCT_AVAILABILITY | PRODUCT_CHANGED (se creó, editó o eliminó) */
     private String type;
 
     private Long productId;

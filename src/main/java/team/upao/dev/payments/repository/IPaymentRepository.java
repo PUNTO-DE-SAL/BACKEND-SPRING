@@ -37,6 +37,7 @@ public interface IPaymentRepository extends JpaRepository<PaymentModel, Long> {
               AND (:tableNumber = '' OR t.number = :tableNumber)
               AND p.createdAt >= :start AND p.createdAt < :end
               AND (p.id = :id OR""" + SearchText.CUSTOMER + "LIKE :customer ESCAPE '!'"
+            + " OR" + SearchText.FOLD + "o.customerName" + SearchText.END_FOLD + "LIKE :customer ESCAPE '!'"
             + " OR EXISTS (SELECT v.id FROM VoucherModel v WHERE v.paymentModel = p AND" + SearchText.VOUCHER_CUSTOMER
             + "LIKE :customer ESCAPE '!'))")
     Page<PaymentModel> search(@Param("state") String state, @Param("paymentType") PaymentType paymentType,

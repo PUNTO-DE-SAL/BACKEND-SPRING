@@ -77,12 +77,6 @@ public class OrderController {
         return ResponseEntity.ok(orderService.findAllByTableNumber(requestDto, number));
     }
 
-    @PostMapping("/tables")
-    public ResponseEntity<List<OrderResponseDto>> findByTableIds(@RequestBody Long[] tableIds) {
-        List<Long> ids = List.of(tableIds);
-        return ResponseEntity.ok(orderService.findByTableIds(ids));
-    }
-
     @PutMapping("/{id}")
     public ResponseEntity<OrderResponseDto> update(@PathVariable UUID id, @RequestBody @Valid OrderRequestDto order) {
         return ResponseEntity.ok(orderService.update(id, order));

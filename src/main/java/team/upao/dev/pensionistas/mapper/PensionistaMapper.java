@@ -22,7 +22,7 @@ public class PensionistaMapper {
                 .build();
     }
 
-    public PensionistaResponseDto toDto(PensionistaModel model) {
+    public PensionistaResponseDto toDto(PensionistaModel model, int creditsReserved) {
         String firstName = model.getCustomer().getName();
         String lastName  = model.getCustomer().getLastname();
         String fullName  = firstName + (lastName != null && !lastName.isBlank() ? " " + lastName : "");
@@ -36,6 +36,7 @@ public class PensionistaMapper {
                 .planPricePerMeal(model.getPlanPricePerMeal())
                 .planTotalPaid(model.getPlanTotalPaid())
                 .creditsRemaining(model.getCreditsRemaining())
+                .creditsReserved(creditsReserved)
                 .creditsUsed(model.getPlanCredits() - model.getCreditsRemaining())
                 .startDate(model.getStartDate())
                 .active(model.getActive())
@@ -43,15 +44,12 @@ public class PensionistaMapper {
                 .build();
     }
 
-    public List<PensionistaResponseDto> toDto(List<PensionistaModel> models) {
-        return models.stream().map(this::toDto).toList();
-    }
-
     public PensionistaConsumoResponseDto toConsumoDto(PensionistaConsumoModel model) {
         return PensionistaConsumoResponseDto.builder()
                 .id(model.getId())
                 .date(model.getDate())
                 .priceApplied(model.getPriceApplied())
+                .credits(model.getCredits())
                 .separacionId(model.getSeparacion() != null ? model.getSeparacion().getId() : null)
                 .build();
     }

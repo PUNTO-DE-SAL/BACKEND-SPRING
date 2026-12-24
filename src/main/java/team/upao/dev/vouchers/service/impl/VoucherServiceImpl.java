@@ -6,6 +6,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import team.upao.dev.common.utils.SearchText;
 import team.upao.dev.vouchers.dto.VoucherFilterDto;
+import jakarta.persistence.EntityManager;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
@@ -65,6 +66,8 @@ public class VoucherServiceImpl implements VoucherService {
     /** Desde este total SUNAT exige identificar al cliente de una boleta. */
     private static final BigDecimal IDENTIFICATION_THRESHOLD = new BigDecimal("700");
     private static final String UNIDENTIFIED = "-";
+    /** SUNAT suele responder en el día: pasado este plazo hay que revisarlo a mano. */
+    private static final Duration SUNAT_DEADLINE = Duration.ofDays(2);
     private static final Duration REFRESH_WINDOW = Duration.ofDays(15);
 
     private final IVoucherRepository voucherRepository;
@@ -74,6 +77,7 @@ public class VoucherServiceImpl implements VoucherService {
     private final NubefactClient nubefact;
     private final BillingSettings settings;
     private final TransactionTemplate transaction;
+    private final EntityManager entityManager;
 
     @Override
     @Transactional(readOnly = true)
@@ -105,7 +109,7 @@ public class VoucherServiceImpl implements VoucherService {
     @Override
     @Transactional(readOnly = true)
     public List<VoucherResponseDto> findUnresolved() {
-        return voucherMapper.toDto(voucherRepository.findLatestByStatuses(List.of(VoucherStatus.PENDING, VoucherStatus.REJECTED)));
+        return voucherMapper.toDto(voucherRepository.findUnresolved(Instant.now().minus(SUNAT_DEADLINE)));
     }
 
     // ── Emisión ──────────────────────────────────────────────────────
@@ -260,6 +264,9 @@ public class VoucherServiceImpl implements VoucherService {
         return transaction.execute(status -> {
             VoucherModel voucher = find(id);
             voucherRepository.lockSeries(voucher.getSeries());
+            // Mientras se esperaba, otro intento pudo confirmarlo en Nubefact
+            entityManager.refresh(voucher);
+            if (voucher.getStatus() != VoucherStatus.PENDING) return voucher.getSeries() + "-" + voucher.getNumber();
             int last = voucherRepository.findMaxNumberBySeries(voucher.getSeries()).orElse(0);
             if (Integer.parseInt(voucher.getNumber()) == last) {
                 voucherRepository.delete(voucher);
@@ -339,7 +346,7 @@ public class VoucherServiceImpl implements VoucherService {
     @Override
     public void refreshWaiting() {
         if (!settings.isEnabled()) return;
-        List<Long> waiting = voucherRepository.findTop50ByStatusInAndIssuedAtAfterOrderByIssuedAt(
+        List<Long> waiting = voucherRepository.findTop200ByStatusInAndIssuedAtAfterOrderByIssuedAtDesc(
                 List.of(VoucherStatus.PENDING, VoucherStatus.SENT, VoucherStatus.VOIDING),
                 Instant.now().minus(REFRESH_WINDOW)).stream().map(VoucherModel::getId).toList();
         for (Long id : waiting) {

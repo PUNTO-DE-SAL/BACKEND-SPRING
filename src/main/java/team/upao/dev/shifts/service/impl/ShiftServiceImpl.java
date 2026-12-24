@@ -62,7 +62,7 @@ public class ShiftServiceImpl implements ShiftService {
     @Override
     @Transactional
     public ShiftResponseDto close(Long id, CloseShiftRequestDto dto) {
-        ShiftModel shift = shiftRepository.findById(id)
+        ShiftModel shift = shiftRepository.findByIdForUpdate(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Turno no encontrado con id: " + id));
 
         if (shift.getStatus() == ShiftStatus.CLOSED) {
@@ -83,7 +83,12 @@ public class ShiftServiceImpl implements ShiftService {
         shift.setExpectedAmount(expectedAmount);
         shift.setDifference(difference);
         shift.setStatus(ShiftStatus.CLOSED);
-        if (dto.getNotes() != null) shift.setNotes(dto.getNotes());
+        if (dto.getNotes() != null && !dto.getNotes().isBlank()) {
+            String opening = shift.getNotes();
+            shift.setNotes(opening == null || opening.isBlank()
+                    ? dto.getNotes().trim()
+                    : opening.trim() + "\nCierre: " + dto.getNotes().trim());
+        }
 
         ShiftModel saved = shiftRepository.save(shift);
         log.info("Turno cerrado id={} | esperado={} | real={} | diferencia={}", id, expectedAmount, dto.getFinalAmount(), difference);

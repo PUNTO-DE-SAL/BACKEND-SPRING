@@ -19,6 +19,9 @@ public class InventoryUpdateDto {
 
     private BigDecimal quantity;  // Cantidad disponible en inventario
 
+    /** Cantidad que se veía al editar: con ella solo se aplica la diferencia y no se pisan las ventas de mientras. */
+    private BigDecimal previousQuantity;
+
     private InventoryType type;  // Tipo: 'BEVERAGE', 'INGREDIENT', 'DISPOSABLE'
 
     private UnitOfMeasure unitOfMeasure;  // Unidad de medida (kg, litro, unidades de botella)

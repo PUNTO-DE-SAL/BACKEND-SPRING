@@ -1,5 +1,8 @@
 package team.upao.dev.users.repository;
 
+import team.upao.dev.employees.model.EmployeeModel;
+import java.util.Collection;
+import java.util.List;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
@@ -29,4 +32,7 @@ public interface IUserRepository extends JpaRepository<UserModel, Long> {
             "LEFT JOIN PersonModel p ON p.id = e.id " +
             "WHERE u.username = :username")
     Optional<String> findUserWithFullNameByUsername(@Param("username") String username);
+
+    @Query("SELECT e FROM EmployeeModel e JOIN FETCH e.user u WHERE u.id IN :userIds")
+    List<EmployeeModel> findEmployeesByUserIds(@Param("userIds") Collection<Long> userIds);
 }

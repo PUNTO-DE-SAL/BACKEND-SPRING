@@ -13,7 +13,6 @@ import java.time.Instant;
 @Entity
 @Table(name = "cash_shift", indexes = {
         @Index(name = "idx_cash_shift_employee_id", columnList = "employee_id"),
-        @Index(name = "idx_cash_shift_status",      columnList = "status"),
         @Index(name = "idx_cash_shift_opened_at",   columnList = "opened_at")
 })
 public class ShiftModel {

@@ -11,9 +11,7 @@ import team.upao.dev.tables.enums.TableStatus;
 @Table(
         name = "tables",
         indexes = {
-                @Index(name = "idx_tables_number", columnList = "number"),
-                @Index(name = "idx_tables_floor", columnList = "floor"),
-                @Index(name = "idx_tables_status", columnList = "status")
+                @Index(name = "idx_tables_floor", columnList = "floor")
         }
 )
 public class TableModel {

@@ -1,8 +1,14 @@
 package team.upao.dev.separaciones.model;
 
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 import jakarta.persistence.*;
 import lombok.*;
+import team.upao.dev.inventory.model.StockUse;
 import team.upao.dev.products.model.ProductModel;
+
+import java.util.ArrayList;
+import java.util.List;
 
 @Getter @Setter
 @NoArgsConstructor @AllArgsConstructor
@@ -35,5 +41,12 @@ public class SeparacionItemModel {
     /** 0 si el ítem está cubierto por el plan del pensionista. */
     @Column(nullable = false)
     @Builder.Default
+    @JdbcTypeCode(SqlTypes.NUMERIC)
     private Double unitPrice = 0.0;
+
+    /** Insumos descontados por este ítem. */
+    @Builder.Default
+    @ElementCollection
+    @CollectionTable(name = "separacion_item_stock", joinColumns = @JoinColumn(name = "separacion_item_id"))
+    private List<StockUse> stockUses = new ArrayList<>();
 }

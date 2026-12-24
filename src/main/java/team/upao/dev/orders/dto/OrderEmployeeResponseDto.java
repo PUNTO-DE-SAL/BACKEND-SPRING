@@ -12,7 +12,6 @@ public class OrderEmployeeResponseDto {
     private Long id;
     private UUID orderId;
     private Long employeeId;
-    private Integer minutesSpent;
     private String employeeName;
     private String employeeLastname;
 }

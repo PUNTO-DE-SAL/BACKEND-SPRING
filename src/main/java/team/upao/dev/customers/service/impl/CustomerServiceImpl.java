@@ -7,9 +7,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
-import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
-import org.springframework.web.server.ResponseStatusException;
 import team.upao.dev.customers.dto.CustomerRequestRequestDto;
 import team.upao.dev.customers.dto.CustomerResponseDto;
 import team.upao.dev.customers.enums.DocumentType;
@@ -20,6 +18,7 @@ import team.upao.dev.customers.service.CustomerService;
 import team.upao.dev.common.dto.PaginationRequestDto;
 import team.upao.dev.common.dto.PaginationResponseDto;
 import team.upao.dev.common.utils.PaginationUtils;
+import team.upao.dev.exceptions.DuplicateResourceException;
 import team.upao.dev.exceptions.ResourceNotFoundException;
 
 import java.util.List;
@@ -32,25 +31,52 @@ public class CustomerServiceImpl implements CustomerService {
     private final ICustomerRepository customerRepository;
     private final CustomerMapper customerMapper;
 
+    /** Id que no tiene ningún cliente guardado. */
+    private static final long NEW = -1;
+    /** Relleno que ponían las versiones anteriores del frontend cuando el cliente no daba su teléfono. */
+    private static final String PLACEHOLDER_PHONE = "999000000";
+
+    private static String orNull(String value) {
+        return value == null || value.isBlank() ? null : value.trim();
+    }
+
+    /** El teléfono es opcional; si se indica, no puede ser el de otra persona. */
+    private String freePhone(String value, long id) {
+        String phone = orNull(value);
+        if (phone == null || phone.equals("+51") || phone.endsWith(PLACEHOLDER_PHONE)) return null;
+        customerRepository.findPersonNamesByPhone(phone, id).stream().findFirst().ifPresent(name -> {
+            throw new DuplicateResourceException("El teléfono " + phone + " ya es de " + name + ". Déjalo vacío si lo comparten");
+        });
+        return phone;
+    }
+
+    private void requireFreeDocument(String document, long id) {
+        customerRepository.findFirstByDocumentNumberAndIdNot(document, id).ifPresent(other -> {
+            throw new DuplicateResourceException("Ya existe un cliente con el documento " + document + ": "
+                    + other.getName() + (other.getLastname() == null ? "" : " " + other.getLastname()));
+        });
+    }
+
     private DocumentType choiceDocumentType(String documentNumber) {
         if (documentNumber.length() == 8) {
             return DocumentType.DNI;
         } else if (documentNumber.length() == 11) {
             return DocumentType.RUC;
         } else {
-            throw new IllegalArgumentException("Invalid document number length");
+            throw new IllegalArgumentException("El documento debe ser un DNI de 8 dígitos o un RUC de 11");
         }
     }
 
     @Override
     public CustomerResponseDto create(CustomerRequestRequestDto clientRequestDto) {
         CustomerModel customerModel = customerMapper.toModel(clientRequestDto);
-
-        if (customerModel.getDocumentNumber() != null && !customerModel.getDocumentNumber().isBlank()) {
+        customerModel.setEmail(orNull(clientRequestDto.getEmail()));
+        customerModel.setPhone(freePhone(clientRequestDto.getPhone(), NEW));
+        customerModel.setDocumentNumber(orNull(clientRequestDto.getDocumentNumber()));
+        if (customerModel.getDocumentNumber() != null) {
             customerModel.setDocumentType(this.choiceDocumentType(customerModel.getDocumentNumber()));
+            requireFreeDocument(customerModel.getDocumentNumber(), NEW);
         }
-
-        log.info("Creating customer: {}", customerModel);
 
         return customerMapper.toDto(customerRepository.save(customerModel));
     }
@@ -86,24 +112,19 @@ public class CustomerServiceImpl implements CustomerService {
     }
 
     @Override
-    public CustomerModel findModelByCustomerIdInPayment(Long id) {
-        return this.customerRepository
-                .findByOrderIdInPaymentModel(id)
-                .orElseThrow(() -> new ResourceNotFoundException("Client not found with id in payment: " + id));
-    }
-
-    @Override
     public CustomerResponseDto update(Long id, CustomerRequestRequestDto clientRequestDto) {
         CustomerModel client = this.findModelById(id);
 
         client.setName(clientRequestDto.getName());
         client.setLastname(clientRequestDto.getLastname());
-        client.setEmail(clientRequestDto.getEmail());
-        client.setPhone(clientRequestDto.getPhone());
+        client.setEmail(orNull(clientRequestDto.getEmail()));
+        client.setPhone(freePhone(clientRequestDto.getPhone(), id));
 
-        if (clientRequestDto.getDocumentNumber() != null && !clientRequestDto.getDocumentNumber().isBlank()) {
-            client.setDocumentNumber(clientRequestDto.getDocumentNumber());
-            client.setDocumentType(this.choiceDocumentType(clientRequestDto.getDocumentNumber()));
+        String document = orNull(clientRequestDto.getDocumentNumber());
+        if (document != null && !document.equals(client.getDocumentNumber())) {
+            client.setDocumentType(this.choiceDocumentType(document));
+            requireFreeDocument(document, id);
+            client.setDocumentNumber(document);
         }
         if (clientRequestDto.getDepartment() != null) client.setDepartament(clientRequestDto.getDepartment());
         if (clientRequestDto.getProvince() != null)   client.setProvince(clientRequestDto.getProvince());
@@ -126,15 +147,14 @@ public class CustomerServiceImpl implements CustomerService {
             customerRepository.flush();
             return "Client with id " + id + " deleted successfully";
         } catch (DataIntegrityViolationException e) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT,
-                    "El cliente tiene registros asociados y no puede eliminarse");
+            throw new IllegalStateException("El cliente tiene registros asociados y no puede eliminarse");
         }
     }
 
     @Override
     public CustomerResponseDto findByEmail(String email) {
         CustomerModel client = customerRepository
-                .findByEmail(email)
+                .findFirstByEmailOrderById(email)
                 .orElseThrow(() -> new ResourceNotFoundException("Client not found with email: " + email));
 
         return customerMapper.toDto(client);

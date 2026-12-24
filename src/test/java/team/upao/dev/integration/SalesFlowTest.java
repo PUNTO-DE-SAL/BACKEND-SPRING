@@ -2,13 +2,16 @@ package team.upao.dev.integration;
 
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import jakarta.persistence.EntityManagerFactory;
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.QueueDispatcher;
 import okhttp3.mockwebserver.RecordedRequest;
+import org.hibernate.SessionFactory;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.messaging.converter.SimpleMessageConverter;
@@ -38,6 +41,7 @@ import java.nio.charset.StandardCharsets;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 import java.util.Set;
@@ -64,6 +68,7 @@ class SalesFlowTest extends PostgresTest {
     private final ObjectMapper json = new ObjectMapper();
 
     @Autowired JdbcTemplate db;
+    @Autowired EntityManagerFactory entityManagerFactory;
     @Autowired VoucherService voucherService;
     @Autowired BillingSettings billing;
     @Autowired PasswordEncoder encoder;
@@ -77,7 +82,8 @@ class SalesFlowTest extends PostgresTest {
     void setUp() throws Exception {
         NUBEFACT.setDispatcher(new QueueDispatcher());
         while (NUBEFACT.takeRequest(1, TimeUnit.MILLISECONDS) != null) { /* pedidos de la prueba anterior */ }
-        for (String table : List.of("vouchers", "payments", "product_order", "order_employee", "orders", "cash_shift", "tokens", "wallet_qr")) {
+        for (String table : List.of("vouchers", "payments", "product_order", "order_employee", "orders", "pensionista_consumo",
+                "separacion_item", "separacion", "pensionista", "menu_diario_item", "cash_shift", "tokens", "wallet_qr")) {
             db.update("DELETE FROM " + table);
         }
         db.update("DELETE FROM tables WHERE id > 10");
@@ -90,6 +96,7 @@ class SalesFlowTest extends PostgresTest {
         cajero = staff("CAJERO");
         mesero = staff("MESERO");
         cocinero = staff("COCINERO");
+        openShift();
     }
 
     // ── Sesión y permisos ────────────────────────────────────────────
@@ -326,12 +333,14 @@ class SalesFlowTest extends PostgresTest {
         String next = createOrder(1, item(SEGUNDO, 1));
 
         assertEquals(403, call("DELETE", "/payments/" + payment, null, cajero).status());
+        assertEquals(409, call("DELETE", "/payments/" + payment, null, admin).status(), "la mesa ya atiende otro pedido");
+        assertEquals("PAID", orderStatus(id));
+        assertEquals(200, cancel(next, cajero).status());
+        assertEquals("AVAILABLE", tableStatus(1));
+
         assertEquals(200, call("DELETE", "/payments/" + payment, null, admin).status());
         assertEquals("DELIVERED", orderStatus(id));
         assertFalse(db.queryForObject("SELECT paid FROM orders WHERE id = ?", Boolean.class, id));
-
-        // Con dos pedidos abiertos, la mesa se libera al cerrar el último
-        assertEquals(200, cancel(next, cajero).status());
         assertEquals("OCCUPIED", tableStatus(1));
         assertEquals(201, payCash(id).status());
         assertEquals("AVAILABLE", tableStatus(1));
@@ -964,15 +973,12 @@ class SalesFlowTest extends PostgresTest {
 
     @Test
     void cashShiftExpectsTheCashCollected() throws Exception {
-        Long employee = call("GET", "/employees/options", null, cajero).body().get(0).get("id").asLong();
-        String open = "{\"employeeId\":" + employee + ",\"initialAmount\":100}";
-        JsonNode shift = call("POST", "/shifts/open", open, cajero).body();
-        assertEquals(409, call("POST", "/shifts/open", open, cajero).status());
+        assertEquals(409, openShift().status());
 
         payCash(deliveredOrder());
         // Yape/Plin no entra al cajón
         assertEquals(201, pay(deliveredOrder(), "PLIN", cajero).status());
-        Response closed = call("PATCH", "/shifts/" + shift.get("id").asLong() + "/close", "{\"finalAmount\":110}", cajero);
+        Response closed = closeShift("{\"finalAmount\":110}");
         assertEquals(200, closed.status(), closed.text());
         assertEquals(110.0, closed.body().get("expectedAmount").asDouble());
         assertEquals(0.0, closed.body().get("difference").asDouble());
@@ -1277,7 +1283,399 @@ class SalesFlowTest extends PostgresTest {
         assertEquals(8, call("GET", "/products/" + BEBIDA, null, mesero).body().get("minStock").asInt());
     }
 
+    // ── Auditoría de lógica ──────────────────────────────────────────
+
+    @Test
+    void cashNeedsAnOpenShiftAndCountedCashCannotBeDeleted() throws Exception {
+        String counted = deliveredOrder();
+        assertEquals(201, payCash(counted).status());
+        long payment = paymentOf(counted);
+        db.update("UPDATE cash_shift SET notes = 'Sencillo en la caja'");
+        assertEquals("Sencillo en la caja\nCierre: Todo bien",
+                closeShift("{\"finalAmount\":110,\"notes\":\"Todo bien\"}").body().get("notes").asString());
+
+        String id = deliveredOrder();
+        Response cash = payCash(id);
+        assertEquals(409, cash.status());
+        assertTrue(cash.text().contains("turno"), cash.text());
+        assertEquals("DELIVERED", orderStatus(id));
+        assertEquals(201, pay(id, "YAPE", cajero).status(), "Yape no necesita turno");
+
+        assertEquals(409, call("DELETE", "/payments/" + payment, null, admin).status());
+        assertTrue(call("DELETE", "/payments/" + paymentOf(id), null, admin).status() < 300);
+    }
+
+    @Test
+    void aSeparacionIsChargedOnceDelivered() throws Exception {
+        double initial = stock();
+        long customer = namedCustomer("Rosa", "Quispe", "45671299");
+        JsonNode created = separar("\"customerId\":" + customer, item(ENTRADA, 2), item(SEGUNDO, 1), item(BEBIDA, 1)).body();
+        long id = created.get("id").asLong();
+        assertEquals(18.0, created.get("totalPrice").asDouble(), "una entrada gratis");
+        assertTrue(stock() < initial, "se reservan los insumos");
+        double reserved = stock();
+
+        List<Callable<Integer>> twice = List.of(() -> separacion(id, "ENTREGADA").status(), () -> separacion(id, "ENTREGADA").status());
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            List<Integer> results = new ArrayList<>();
+            for (var result : pool.invokeAll(twice)) results.add(result.get());
+            results.sort(null);
+            assertEquals(List.of(200, 409), results);
+        }
+        assertEquals(reserved, stock(), 0.001, "no se descuenta otra vez");
+
+        JsonNode delivered = call("GET", "/separaciones/" + id, null, mesero).body();
+        String order = delivered.get("orderId").asString();
+        assertEquals("DELIVERED", delivered.get("orderStatus").asString());
+        JsonNode body = call("GET", "/orders/" + order, null, cajero).body();
+        assertTrue(body.get("tableId").isNull());
+        assertEquals("Rosa Quispe", body.get("customerName").asString());
+        assertEquals(18.0, body.get("totalPrice").asDouble());
+        assertEquals(409, update(order, item(SEGUNDO, 2)).status());
+
+        assertEquals(201, payCash(order).status());
+        assertEquals("PAID", call("GET", "/separaciones/" + id, null, mesero).body().get("orderStatus").asString());
+        assertEquals(customer, db.queryForObject("SELECT customer_id FROM payments WHERE order_id = ?", Long.class, order));
+        assertEquals(1, call("GET", "/payments?q=quispe", null, cajero).body().get("content").size());
+        assertEquals(1, call("GET", "/orders?status=PAID", null, cajero).body().get("content").size());
+        assertEquals(18.0, closeShift("{\"finalAmount\":118}").body().get("expectedAmount").asDouble() - 100);
+    }
+
+    @Test
+    void cancellingASeparacionReturnsStockOnlyIfItWasNotCooked() throws Exception {
+        double initial = stock();
+        long pending = separar("\"clientName\":\"Luis\"", item(SEGUNDO, 2)).body().get("id").asLong();
+        assertEquals(200, separacion(pending, "CANCELADA").status());
+        assertEquals(initial, stock(), 0.001);
+
+        long ready = separar("\"clientName\":\"Luis\"", item(SEGUNDO, 1)).body().get("id").asLong();
+        double cooked = stock();
+        assertEquals(200, separacion(ready, "LISTA").status());
+        assertEquals(200, separacion(ready, "CANCELADA").status());
+        assertEquals(cooked, stock(), 0.001);
+        assertEquals(0, db.queryForObject("SELECT COUNT(*) FROM orders", Integer.class));
+    }
+
+    @Test
+    void separacionesFromOtherDaysStayVisibleUntilTheyAreFinished() throws Exception {
+        long forgotten = separar("\"clientName\":\"Luis\"", item(BEBIDA, 1)).body().get("id").asLong();
+        long finished = separar("\"clientName\":\"Eva\"", item(BEBIDA, 1)).body().get("id").asLong();
+        separacion(finished, "ENTREGADA");
+        db.update("UPDATE separacion SET date = date - 1");
+        JsonNode today = call("GET", "/separaciones/hoy", null, mesero).body();
+        assertEquals(1, today.size());
+        assertEquals(forgotten, today.get(0).get("id").asLong());
+    }
+
+    @Test
+    void eachMenuUsesOneCredit() throws Exception {
+        long customer = namedCustomer("Pedro", "Rojas", "45671288");
+        String plan = "{\"customerId\":" + customer + ",\"planCredits\":3,\"planPricePerMeal\":%s}";
+        long id = call("POST", "/pensionistas", plan.formatted("8"), admin).body().get("id").asLong();
+
+        // Dos menús y una bebida: dos créditos
+        Response two = separar("\"pensionistaId\":" + id, item(ENTRADA, 2), item(SEGUNDO, 2), item(BEBIDA, 1));
+        assertEquals(2, two.body().get("credits").asInt());
+        assertEquals(16.0, two.body().get("totalPrice").asDouble());
+        assertEquals(2, call("GET", "/pensionistas/" + id, null, admin).body().get("creditsReserved").asInt());
+
+        Response over = separar("\"pensionistaId\":" + id, item(SEGUNDO, 2));
+        assertEquals(409, over.status());
+        assertTrue(over.text().contains("le quedan 1"), over.text());
+
+        long first = two.body().get("id").asLong();
+        assertEquals(200, separacion(first, "ENTREGADA").status());
+        assertEquals(409, separacion(first, "ENTREGADA").status());
+        JsonNode after = call("GET", "/pensionistas/" + id, null, admin).body();
+        assertEquals(1, after.get("creditsRemaining").asInt());
+        assertEquals(0, after.get("creditsReserved").asInt());
+        assertEquals(0, db.queryForObject("SELECT COUNT(*) FROM orders", Integer.class), "ya pagó su plan");
+
+        // Editar cambia el precio, no los créditos
+        JsonNode edited = call("PUT", "/pensionistas/" + id, plan.formatted("9"), admin).body();
+        assertEquals(9.0, edited.get("planPricePerMeal").asDouble());
+        assertEquals(1, edited.get("creditsRemaining").asInt());
+
+        long last = separar("\"pensionistaId\":" + id, item(BEBIDA, 1)).body().get("id").asLong();
+        assertEquals(200, separacion(last, "ENTREGADA").status());
+        assertFalse(call("GET", "/pensionistas/" + id, null, admin).body().get("active").asBoolean());
+    }
+
+    @Test
+    void portionsCountOrdersAndLimitSeparaciones() throws Exception {
+        String portions = "[{\"productId\":6,\"estimatedPortions\":%d}]";
+        assertEquals(200, call("POST", "/menu-diario/bulk", portions.formatted(3), admin).status());
+        String order = createOrder(1, item(SEGUNDO, 1));
+        assertTrue(separar("\"clientName\":\"Ana\"", item(SEGUNDO, 1)).status() < 300);
+        JsonNode menu = call("GET", "/menu-diario/hoy", null, mesero).body().get(0);
+        assertEquals(2, menu.get("usedPortions").asInt());
+        assertEquals(1, menu.get("remainingPortions").asInt());
+
+        Response over = separar("\"clientName\":\"Ana\"", item(SEGUNDO, 1), item(SEGUNDO, 1));
+        assertEquals(400, over.status());
+        assertTrue(over.text().contains("Solo quedan 1"), over.text());
+
+        cancel(order, cajero);
+        assertEquals(1, call("GET", "/menu-diario/hoy", null, mesero).body().get(0).get("usedPortions").asInt());
+        assertEquals(200, call("POST", "/menu-diario/bulk", portions.formatted(0), admin).status());
+        assertEquals(0, call("GET", "/menu-diario/hoy", null, mesero).body().size());
+        assertTrue(separar("\"clientName\":\"Ana\"", item(SEGUNDO, 9)).status() < 300, "sin límite");
+    }
+
+    @Test
+    void cancellingReturnsWhatWasUsedEvenIfTheRecipeChanged() throws Exception {
+        List<java.util.Map<String, Object>> recipe = db.queryForList("SELECT id, quantity FROM product_inventory WHERE product_id = ?", SEGUNDO);
+        try {
+            double initial = stock();
+            String id = createOrder(1, item(SEGUNDO, 3));
+            db.update("UPDATE product_inventory SET quantity = quantity * 5 WHERE product_id = ?", SEGUNDO);
+            assertEquals(200, update(id, item(SEGUNDO, 1)).status());
+            assertEquals(200, cancel(id, cajero).status());
+            assertEquals(initial, stock(), 0.001);
+
+            // Un pedido anterior al registro devuelve según la receta actual
+            String old = createOrder(1, item(SEGUNDO, 2));
+            db.update("DELETE FROM product_order_stock");
+            assertEquals(200, cancel(old, cajero).status());
+            assertEquals(initial, stock(), 0.001);
+        } finally {
+            recipe.forEach(row -> db.update("UPDATE product_inventory SET quantity = ? WHERE id = ?", row.get("quantity"), row.get("id")));
+        }
+    }
+
+    @Test
+    void anOrderChangedByAnotherPersonIsNotOverwritten() throws Exception {
+        String id = createOrder(1, item(SEGUNDO, 1));
+        int revision = call("GET", "/orders/" + id, null, mesero).body().get("revision").asInt();
+        String body = "{\"tableId\":1,\"comment\":\"\",\"revision\":%d,\"orderEmployees\":[],\"productOrders\":[%s]}";
+        Response first = call("PUT", "/orders/" + id, body.formatted(revision, item(SEGUNDO, 2)), mesero);
+        assertEquals(revision + 1, first.body().get("revision").asInt());
+        assertEquals(409, call("PUT", "/orders/" + id, body.formatted(revision, item(SEGUNDO, 5)), mesero).status());
+        // Que la cocina avance no es una edición
+        status(id, "PREPARING", cocinero);
+        assertEquals(200, call("PUT", "/orders/" + id, body.formatted(revision + 1, item(SEGUNDO, 3)), mesero).status());
+        assertEquals(200, update(id, item(SEGUNDO, 4)).status(), "la versión anterior de la pantalla no envía revisión");
+    }
+
+    @Test
+    void withdrawnProductsStayInOpenOrdersButCannotBeAdded() throws Exception {
+        try {
+            String id = createOrder(1, item(SEGUNDO, 1), item(BEBIDA, 2));
+            assertTrue(call("DELETE", "/products/" + BEBIDA, null, admin).status() < 300);
+            assertEquals(200, update(id, item(SEGUNDO, 2), item(BEBIDA, 1)).status());
+            assertEquals(400, update(id, item(SEGUNDO, 2), item(BEBIDA, 2)).status());
+            assertEquals(400, call("POST", "/orders/create", order(2, item(BEBIDA, 1)), mesero).status());
+            assertEquals(1, call("POST", "/products/find-by-ids", "[" + BEBIDA + "]", mesero).body().size());
+            String all = call("GET", "/products?limit=500&page=1", null, mesero).text();
+            assertFalse(all.contains("\"id\":" + BEBIDA + ","), "los eliminados no se listan");
+        } finally {
+            db.update("UPDATE product SET active = true, available = true WHERE id = ?", BEBIDA);
+        }
+    }
+
+    @Test
+    void changingAProductTypeDoesNotChangePastSales() throws Exception {
+        String id = createOrder(1, item(ENTRADA, 1), item(SEGUNDO, 1));
+        Long type = db.queryForObject("SELECT product_type_id FROM product WHERE id = ?", Long.class, ENTRADA);
+        try {
+            db.update("UPDATE product SET product_type_id = (SELECT product_type_id FROM product WHERE id = ?) WHERE id = ?", BEBIDA, ENTRADA);
+            assertEquals(20.0, update(id, item(ENTRADA, 1), item(SEGUNDO, 2)).body().get("totalPrice").asDouble());
+        } finally {
+            db.update("UPDATE product SET product_type_id = ? WHERE id = ?", type, ENTRADA);
+        }
+    }
+
+    @Test
+    void aDeletedProductIsRecoveredByItsName() throws Exception {
+        long type = db.queryForObject("SELECT product_type_id FROM product WHERE id = ?", Long.class, BEBIDA);
+        String name = "Chicha " + UUID.randomUUID();
+        String body = "{\"name\":\"%s\",\"description\":\"d\",\"price\":%d,\"productTypeId\":" + type + ",\"initialQuantity\":%d,\"minStock\":2}";
+        Response created = call("POST", "/products", body.formatted(name, 4, 0), admin);
+        assertTrue(created.status() < 300, created.text());
+        long id = created.body().get("id").asLong();
+        assertEquals(409, call("POST", "/products", body.formatted(name.toUpperCase(), 4, 0), admin).status());
+
+        assertTrue(call("DELETE", "/products/" + id, null, admin).status() < 300);
+        Response again = call("POST", "/products", body.formatted(name, 6, 7), admin);
+        assertTrue(again.status() < 300, again.text());
+        assertEquals(id, again.body().get("id").asLong());
+        assertEquals(6.0, again.body().get("price").asDouble());
+        assertEquals(7.0, db.queryForObject("SELECT i.quantity FROM inventory i JOIN product_inventory pi ON pi.inventory_id = i.id WHERE pi.product_id = ?", Double.class, id));
+    }
+
+    @Test
+    void editingStockKeepsTheSalesMadeMeanwhile() throws Exception {
+        long drink = db.queryForObject("SELECT inventory_id FROM product_inventory WHERE product_id = ?", Long.class, BEBIDA);
+        db.update("UPDATE inventory SET quantity = 10 WHERE id = ?", drink);
+        createOrder(1, item(BEBIDA, 3));
+        // Se veían 10 y se cargaron 5 más, mientras se vendían 3
+        call("PUT", "/inventory/" + drink, "{\"quantity\":15,\"previousQuantity\":10}", admin);
+        assertEquals(12.0, quantity(drink));
+        assertEquals(200, call("PUT", "/inventory/" + drink, "{\"minStock\":1}", admin).status());
+        assertEquals(12.0, quantity(drink));
+        assertEquals(200, call("PUT", "/inventory/" + drink, "{\"quantity\":0}", admin).status());
+        assertEquals(0.0, quantity(drink));
+    }
+
+    @Test
+    void changingTheUnitConvertsTheStock() throws Exception {
+        Response created = call("POST", "/inventory", "{\"name\":\"Insumo " + UUID.randomUUID()
+                + "\",\"quantity\":2,\"unitOfMeasure\":\"KG\",\"type\":\"INGREDIENT\",\"minStock\":1}", admin);
+        assertTrue(created.status() < 300, created.text());
+        long id = created.body().get("id").asLong();
+        assertEquals(200, call("PUT", "/inventory/" + id, "{\"unitOfMeasure\":\"G\"}", admin).status());
+        assertEquals(2000.0, quantity(id));
+        assertEquals(1000.0, db.queryForObject("SELECT min_stock FROM inventory WHERE id = ?", Double.class, id));
+        // Unidad y cantidad a la vez: lo escrito ya está en la unidad nueva
+        assertEquals(200, call("PUT", "/inventory/" + id,
+                "{\"unitOfMeasure\":\"KG\",\"quantity\":1.5,\"previousQuantity\":2000,\"minStock\":0.5}", admin).status());
+        assertEquals(1.5, quantity(id));
+        double minStock = db.queryForObject("SELECT min_stock FROM inventory WHERE id = ?", Double.class, id);
+        assertEquals(0.5, minStock);
+        assertEquals(400, call("PUT", "/inventory/" + id, "{\"unitOfMeasure\":\"L\"}", admin).status());
+
+        Long used = db.queryForObject("SELECT MIN(inventory_id) FROM product_inventory WHERE product_id = ?", Long.class, SEGUNDO);
+        assertEquals(409, call("PUT", "/inventory/" + used, "{\"quantity\":5,\"unitOfMeasure\":\"UNIDAD\"}", admin).status());
+        db.update("DELETE FROM inventory WHERE id = ?", id);
+    }
+
+    @Test
+    void customersMayNotHavePhoneAndDuplicatesAreExplained() throws Exception {
+        List<Long> ids = new ArrayList<>();
+        for (String phone : List.of("\"phone\":\"\",", "\"phone\":\"+51999000000\",", "")) {
+            Response created = call("POST", "/customers", "{\"name\":\"Sin teléfono\"," + phone + "\"email\":\"\"}", cajero);
+            assertTrue(created.status() < 300, created.text());
+            ids.add(created.body().get("id").asLong());
+        }
+        long owner = namedCustomer("Dueña", null, "45671277");
+        db.update("UPDATE persons SET phone = '+51987000111' WHERE id = ?", owner);
+        Response repeated = call("PUT", "/customers/" + ids.getFirst(), "{\"name\":\"Otro\",\"phone\":\"+51987000111\"}", admin);
+        assertEquals(409, repeated.status());
+        assertTrue(repeated.text().contains("Dueña"), repeated.text());
+        Response document = call("POST", "/customers", "{\"name\":\"Otro\",\"documentNumber\":\"45671277\"}", cajero);
+        assertEquals(409, document.status(), document.text());
+        assertEquals(200, call("PUT", "/customers/" + owner, "{\"name\":\"Dueña\",\"phone\":\"+51987000111\",\"documentNumber\":\"45671277\"}", admin).status());
+    }
+
+    @Test
+    void vouchersWithoutAnswerFromSunatNeedAttention() throws Exception {
+        long payment = paidOrder(item(SEGUNDO, 1));
+        nubefactReplies(500, "");
+        issue(payment, "RECEIPT", null);
+        db.update("UPDATE vouchers SET status = 'SENT', issued_at = now() - interval '3 days'");
+        assertEquals(List.of(payment), unresolved());
+        db.update("UPDATE vouchers SET issued_at = now()");
+        assertEquals(List.of(), unresolved());
+    }
+
+    // ── Base de datos ────────────────────────────────────────────────
+
+    @Test
+    void aCategoryWithProductsCannotBeDeleted() throws Exception {
+        paidOrder(item(BEBIDA, 1));
+        Long type = db.queryForObject("SELECT product_type_id FROM product WHERE id = ?", Long.class, BEBIDA);
+        int products = db.queryForObject("SELECT COUNT(*) FROM product", Integer.class);
+
+        assertEquals(409, call("DELETE", "/products-types/" + type, null, admin).status());
+        assertEquals(products, db.queryForObject("SELECT COUNT(*) FROM product", Integer.class));
+        assertEquals(1, db.queryForObject("SELECT COUNT(*) FROM product_order", Integer.class));
+
+        Long empty = db.queryForObject("INSERT INTO product_type (name) VALUES ('VACÍA') RETURNING id", Long.class);
+        assertEquals(200, call("DELETE", "/products-types/" + empty, null, admin).status());
+    }
+
+    @Test
+    void listsUseTheSameQueriesForAnyNumberOfRows() throws Exception {
+        paidOrder(item(SEGUNDO, 1), item(BEBIDA, 1));
+        long orders = queries("/orders"), payments = queries("/payments"), users = queries("/users");
+        for (int i = 0; i < 6; i++) paidOrder(item(SEGUNDO, 1), item(ENTRADA, 1), item(BEBIDA, 1));
+        assertEquals(orders, queries("/orders"));
+        assertEquals(payments, queries("/payments"));
+        assertTrue(orders <= 12 && payments <= 15, orders + " y " + payments);
+        assertTrue(users <= 6, "usuarios: " + users);
+    }
+
+    private long queries(String path) throws Exception {
+        var statistics = entityManagerFactory.unwrap(SessionFactory.class).getStatistics();
+        statistics.setStatisticsEnabled(true);
+        statistics.clear();
+        assertEquals(200, call("GET", path + "?limit=50", null, admin).status());
+        return statistics.getPrepareStatementCount();
+    }
+
+    @Test
+    void invalidPagesAreRejected() throws Exception {
+        for (String path : List.of("/orders", "/customers", "/payments", "/products", "/vouchers")) {
+            assertEquals(200, call("GET", path + "?limit=500", null, admin).status(), path);
+            for (String query : List.of("limit=501", "limit=0", "sortField=noExiste", "sortField=user.password")) {
+                Response response = call("GET", path + "?" + query, null, admin);
+                assertEquals(400, response.status(), path + "?" + query + ": " + response.text());
+            }
+        }
+    }
+
+    @Test
+    void aBusyOrderAnswersInsteadOfWaitingForever() throws Exception {
+        String id = createOrder(1, item(SEGUNDO, 1));
+        try (var other = db.getDataSource().getConnection()) {
+            other.setAutoCommit(false);
+            other.createStatement().execute("SELECT 1 FROM orders WHERE id = '" + id + "' FOR UPDATE");
+            Response blocked = status(id, "PREPARING", cocinero);
+            assertEquals(409, blocked.status(), blocked.text());
+            other.rollback();
+            other.setAutoCommit(true);
+        }
+        assertEquals(200, status(id, "PREPARING", cocinero).status());
+    }
+
+    @Test
+    void theDatabaseItselfRejectsImpossibleData() throws Exception {
+        createOrder(1, item(SEGUNDO, 1));
+        Class<DataIntegrityViolationException> rejected = DataIntegrityViolationException.class;
+        assertThrows(rejected, () -> db.update("INSERT INTO orders (id, order_status, table_id, total_price, total_items, paid, created_at)"
+                + " SELECT 'otro', 'PENDING', table_id, 1, 1, false, now() FROM orders"));
+        assertThrows(rejected, () -> db.update("UPDATE inventory SET quantity = -1"));
+        assertThrows(rejected, () -> db.update("UPDATE orders SET order_status = 'OTRO'"));
+        assertThrows(rejected, () -> db.update("INSERT INTO product_inventory (product_id, inventory_id, quantity, unit_of_measure)"
+                + " SELECT product_id, inventory_id, quantity, unit_of_measure FROM product_inventory LIMIT 1"));
+    }
+
+    @Test
+    void anIngredientIsOnlyOnceInARecipe() throws Exception {
+        var row = db.queryForMap("SELECT inventory_id, unit_of_measure FROM product_inventory WHERE product_id = ? LIMIT 1", SEGUNDO);
+        Response repeated = call("POST", "/product-inventory", "{\"productId\":" + SEGUNDO + ",\"inventoryId\":" + row.get("inventory_id")
+                + ",\"quantity\":1,\"unitOfMeasure\":\"" + row.get("unit_of_measure") + "\"}", admin);
+        assertEquals(409, repeated.status(), repeated.text());
+        assertTrue(repeated.text().contains("ya está en la receta"), repeated.text());
+    }
+
     // ── Utilidades ───────────────────────────────────────────────────
+
+    private Response openShift() throws Exception {
+        Long employee = db.queryForObject("SELECT MIN(id) FROM employees", Long.class);
+        return call("POST", "/shifts/open", "{\"employeeId\":" + employee + ",\"initialAmount\":100}", cajero);
+    }
+
+    private Response closeShift(String body) throws Exception {
+        Long shift = db.queryForObject("SELECT id FROM cash_shift WHERE status = 'OPEN'", Long.class);
+        return call("PATCH", "/shifts/" + shift + "/close", body, cajero);
+    }
+
+    private long paymentOf(String order) {
+        return db.queryForObject("SELECT id FROM payments WHERE order_id = ?", Long.class, order);
+    }
+
+    private double quantity(long inventoryId) {
+        return db.queryForObject("SELECT quantity FROM inventory WHERE id = ?", Double.class, inventoryId);
+    }
+
+    private Response separar(String owner, String... items) throws Exception {
+        return call("POST", "/separaciones", "{" + owner + ",\"items\":[" + String.join(",", items) + "]}", mesero);
+    }
+
+    private Response separacion(long id, String status) throws Exception {
+        return call("PATCH", "/separaciones/" + id + "/estado", "{\"status\":\"" + status + "\"}", mesero);
+    }
 
     private Response call(String method, String path, String body, String token) throws Exception {
         var request = HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/api" + path))

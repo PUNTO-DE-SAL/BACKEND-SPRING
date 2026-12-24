@@ -1,6 +1,8 @@
 package team.upao.dev.pensionistas.service.impl;
 
 import team.upao.dev.common.utils.BusinessTime;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.LockModeType;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
@@ -23,9 +25,11 @@ import team.upao.dev.pensionistas.repository.IPensionistaConsumoRepository;
 import team.upao.dev.pensionistas.repository.IPensionistaRepository;
 import team.upao.dev.pensionistas.service.PensionistaService;
 import team.upao.dev.separaciones.model.SeparacionModel;
+import team.upao.dev.separaciones.repository.ISeparacionRepository;
 
-import java.time.LocalDate;
 import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
 
 @Slf4j
 @Service
@@ -35,7 +39,9 @@ public class PensionistaServiceImpl implements PensionistaService {
     private final IPensionistaRepository pensionistaRepository;
     private final IPensionistaConsumoRepository consumoRepository;
     private final CustomerService customerService;
+    private final ISeparacionRepository separacionRepository;
     private final PensionistaMapper mapper;
+    private final EntityManager entityManager;
 
     @Override
     @Transactional
@@ -46,14 +52,14 @@ public class PensionistaServiceImpl implements PensionistaService {
         model.setCustomer(customer);
 
         log.info("Creando pensionista: {}", customer.getName());
-        return mapper.toDto(pensionistaRepository.save(model));
+        return toDto(pensionistaRepository.save(model));
     }
 
     @Override
     public PaginationResponseDto<PensionistaResponseDto> findAll(PaginationRequestDto requestDto) {
         Pageable pageable = PaginationUtils.getPageable(requestDto);
         Page<PensionistaModel> page = pensionistaRepository.findAll(pageable);
-        List<PensionistaResponseDto> dtos = mapper.toDto(page.getContent());
+        List<PensionistaResponseDto> dtos = toDto(page.getContent());
         return new PaginationResponseDto<>(
                 dtos,
                 page.getTotalPages(),
@@ -66,7 +72,7 @@ public class PensionistaServiceImpl implements PensionistaService {
 
     @Override
     public PensionistaResponseDto findById(Long id) {
-        return mapper.toDto(findModelById(id));
+        return toDto(findModelById(id));
     }
 
     @Override
@@ -78,10 +84,12 @@ public class PensionistaServiceImpl implements PensionistaService {
     @Override
     @Transactional
     public PensionistaResponseDto update(Long id, PensionistaRequestDto dto) {
-        PensionistaModel model = findModelById(id);
+        PensionistaModel model = findForUpdate(id);
         model.setCustomer(customerService.findModelById(dto.getCustomerId()));
         model.setNotes(dto.getNotes());
-        return mapper.toDto(pensionistaRepository.save(model));
+        // Rige desde el siguiente menú; los créditos solo se agregan renovando
+        model.setPlanPricePerMeal(dto.getPlanPricePerMeal());
+        return toDto(pensionistaRepository.save(model));
     }
 
     @Override
@@ -100,7 +108,7 @@ public class PensionistaServiceImpl implements PensionistaService {
 
     @Override
     public List<PensionistaResponseDto> findAllActive() {
-        return mapper.toDto(pensionistaRepository.findAllByActiveTrue());
+        return toDto(pensionistaRepository.findAllByActiveTrue());
     }
 
     @Override
@@ -114,7 +122,7 @@ public class PensionistaServiceImpl implements PensionistaService {
     @Override
     @Transactional
     public PensionistaResponseDto renew(Long id, Integer additionalCredits) {
-        PensionistaModel model = findModelById(id);
+        PensionistaModel model = findForUpdate(id);
         double added = additionalCredits * model.getPlanPricePerMeal();
 
         model.setCreditsRemaining(model.getCreditsRemaining() + additionalCredits);
@@ -123,30 +131,69 @@ public class PensionistaServiceImpl implements PensionistaService {
         model.setActive(true);
 
         log.info("Renovando plan de pensionista {}: +{} créditos", model.getCustomer().getName(), additionalCredits);
-        return mapper.toDto(pensionistaRepository.save(model));
+        return toDto(pensionistaRepository.save(model));
+    }
+
+    @Override
+    @Transactional
+    public PensionistaModel requireCredits(Long id, int credits) {
+        PensionistaModel pensionista = findForUpdate(id);
+        int reserved = reservedCredits(List.of(pensionista)).getOrDefault(id, 0);
+        int available = pensionista.getCreditsRemaining() - reserved;
+        if (!pensionista.getActive() || available < credits) {
+            throw new IllegalStateException("Esta separación usa " + credits + (credits == 1 ? " crédito" : " créditos")
+                    + " y al pensionista le quedan " + Math.max(0, available)
+                    + (reserved > 0 ? " (tiene " + reserved + " en separaciones sin entregar)" : ""));
+        }
+        return pensionista;
     }
 
     @Override
     @Transactional
     public void registrarConsumo(PensionistaModel pensionista, SeparacionModel separacion) {
-        if (pensionista.getCreditsRemaining() <= 0) {
-            throw new IllegalStateException("El pensionista no tiene créditos disponibles");
+        // Ya se había leído sin bloquear: hay que releer los créditos que quedan
+        entityManager.refresh(pensionista, LockModeType.PESSIMISTIC_WRITE);
+        int credits = separacion.getCredits();
+        if (pensionista.getCreditsRemaining() < credits) {
+            throw new IllegalStateException("La separación usa " + credits + " créditos y al pensionista le quedan "
+                    + pensionista.getCreditsRemaining());
         }
 
-        PensionistaConsumoModel consumo = PensionistaConsumoModel.builder()
+        consumoRepository.save(PensionistaConsumoModel.builder()
                 .pensionista(pensionista)
                 .separacion(separacion)
                 .date(BusinessTime.today())
-                .priceApplied(pensionista.getPlanPricePerMeal())
-                .build();
+                .credits(credits)
+                .priceApplied(separacion.getTotalPrice())
+                .build());
 
-        consumoRepository.save(consumo);
-
-        pensionista.setCreditsRemaining(pensionista.getCreditsRemaining() - 1);
+        pensionista.setCreditsRemaining(pensionista.getCreditsRemaining() - credits);
         if (pensionista.getCreditsRemaining() == 0) {
             pensionista.setActive(false);
-            log.info("Pensionista {} agotó sus créditos, plan desactivado", pensionista.getCustomer().getName());
+            log.info("Pensionista {} agotó sus créditos, plan desactivado", pensionista.getId());
         }
         pensionistaRepository.save(pensionista);
+    }
+
+    private PensionistaModel findForUpdate(Long id) {
+        return pensionistaRepository.findByIdForUpdate(id)
+                .orElseThrow(() -> new ResourceNotFoundException("Pensionista no encontrado con id: " + id));
+    }
+
+    private Map<Long, Integer> reservedCredits(List<PensionistaModel> pensionistas) {
+        if (pensionistas.isEmpty()) return Map.of();
+        return separacionRepository.findReservedCredits(pensionistas.stream().map(PensionistaModel::getId).toList()).stream()
+                .collect(Collectors.toMap(ISeparacionRepository.ReservedCredits::getPensionistaId, row -> row.getCredits().intValue()));
+    }
+
+    private PensionistaResponseDto toDto(PensionistaModel pensionista) {
+        return toDto(List.of(pensionista)).getFirst();
+    }
+
+    private List<PensionistaResponseDto> toDto(List<PensionistaModel> pensionistas) {
+        Map<Long, Integer> reserved = reservedCredits(pensionistas);
+        return pensionistas.stream()
+                .map(pensionista -> mapper.toDto(pensionista, reserved.getOrDefault(pensionista.getId(), 0)))
+                .toList();
     }
 }

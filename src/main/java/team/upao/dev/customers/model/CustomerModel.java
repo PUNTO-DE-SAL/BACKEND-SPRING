@@ -16,8 +16,8 @@ import team.upao.dev.persons.model.PersonModel;
 @Table(
         name = "customers",
         indexes = {
-                @Index(name = "idx_customers_document_number", columnList = "document_number", unique = true),
-                @Index(name = "idx_customers_email", columnList = "email", unique = true)
+                @Index(name = "idx_customers_document_number", columnList = "document_number"),
+                @Index(name = "idx_customers_email", columnList = "email")
         }
 )
 public class CustomerModel extends PersonModel {

@@ -1,5 +1,7 @@
 package team.upao.dev.separaciones.model;
 
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 import team.upao.dev.common.utils.BusinessTime;
 import jakarta.persistence.*;
 import lombok.*;
@@ -56,12 +58,23 @@ public class SeparacionModel {
     private SeparacionStatus status = SeparacionStatus.PENDIENTE;
 
     /**
-     * Pensionista con créditos vigentes → plan_price_per_meal.
+     * Pensionista → créditos que usa por el precio de su plan.
      * Cliente regular → precio calculado con las mismas reglas que OrderService.
      */
     @Column(nullable = false)
     @Builder.Default
+    @JdbcTypeCode(SqlTypes.NUMERIC)
     private Double totalPrice = 0.0;
+
+    /** Créditos del pensionista que usa: uno por menú. */
+    @Column(nullable = false)
+    @Builder.Default
+    private Integer credits = 0;
+
+    /** Las creadas antes de reservar insumos los descuentan al entregarse. */
+    @Column(nullable = false)
+    @Builder.Default
+    private Boolean stockDeducted = false;
 
     @Column(columnDefinition = "TEXT")
     private String notes;
@@ -77,4 +90,12 @@ public class SeparacionModel {
     @Builder.Default
     @OneToMany(mappedBy = "separacion", cascade = CascadeType.ALL, orphanRemoval = true, fetch = FetchType.EAGER)
     private List<SeparacionItemModel> items = new ArrayList<>();
+
+    public String displayName() {
+        if (pensionista != null) return pensionista.getCustomer().getName();
+        if (clientName != null && !clientName.isBlank()) return clientName;
+        if (customer == null) return "Sin nombre";
+        String lastname = customer.getLastname();
+        return customer.getName() + (lastname != null && !lastname.isBlank() ? " " + lastname : "");
+    }
 }

@@ -19,6 +19,9 @@ public class OrderRequestDto {
 
     private String comment;
 
+    /** Revisión que se leyó antes de editar; sin ella no se comprueba si alguien cambió el pedido. */
+    private Integer revision;
+
     @NotNull
     private Long tableId;
 

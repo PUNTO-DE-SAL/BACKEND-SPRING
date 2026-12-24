@@ -10,7 +10,6 @@ import org.springframework.security.core.Authentication;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
@@ -34,9 +33,8 @@ import team.upao.dev.common.utils.AfterCommit;
 import team.upao.dev.common.utils.PaginationUtils;
 import team.upao.dev.employees.service.EmployeeService;
 import team.upao.dev.exceptions.ResourceNotFoundException;
-import team.upao.dev.inventory.dto.ProductInventoryResponseDto;
-import team.upao.dev.inventory.service.InventoryService;
 import team.upao.dev.inventory.service.ProductInventoryService;
+import team.upao.dev.inventory.service.StockLedger;
 import team.upao.dev.orders.dto.ChangeOrderStatusDto;
 import team.upao.dev.orders.dto.OrderRequestDto;
 import team.upao.dev.orders.dto.OrderResponseDto;
@@ -52,6 +50,7 @@ import team.upao.dev.products.dto.ProductOrderRequestDto;
 import team.upao.dev.products.model.ProductModel;
 import team.upao.dev.products.model.ProductOrderModel;
 import team.upao.dev.products.service.ProductService;
+import team.upao.dev.separaciones.model.SeparacionModel;
 import team.upao.dev.tables.enums.TableStatus;
 import team.upao.dev.tables.model.TableModel;
 import team.upao.dev.tables.service.TableService;
@@ -70,8 +69,10 @@ public class OrderServiceImpl implements OrderService {
     private final EmployeeService employeeService;
 
     private final ProductInventoryService productInventoryService;
-    private final InventoryService inventoryService;
+    private final StockLedger stockLedger;
     private final SimpMessagingTemplate messagingTemplate;
+
+    private static final int COMMENT_LENGTH = 200;
 
     private double calculateOrderPrice(List<ProductOrderModel> productOrders) {
         return OrderPricing.total(productOrders).doubleValue();
@@ -98,6 +99,7 @@ public class OrderServiceImpl implements OrderService {
             Integer quantity = entry.getValue();
             
             ProductModel product = productService.findModelById(productId);
+            requireOnSale(product);
             
             // Obtener detalle del error de stock
             String stockError = productInventoryService.getStockErrorDetail(productId, BigDecimal.valueOf(quantity));
@@ -121,6 +123,13 @@ public class OrderServiceImpl implements OrderService {
         }
         
         log.info("Validación de stock completada exitosamente");
+    }
+
+    /** La pantalla puede estar desactualizada y ofrecer un producto que ya se retiró. */
+    private static void requireOnSale(ProductModel product) {
+        if (!Boolean.TRUE.equals(product.getActive()) || !Boolean.TRUE.equals(product.getAvailable())) {
+            throw new IllegalArgumentException(product.getName() + " ya no está disponible: quítalo del pedido");
+        }
     }
 
     @Override
@@ -152,20 +161,13 @@ public class OrderServiceImpl implements OrderService {
                             .unitPrice(product.getPrice())
                             .subtotal(productOrderDto.getQuantity() * product.getPrice())
                             .product(product)
+                            .productType(product.getProductType().getName())
                             .build();
                 })
                 .toList();
 
-        List<OrderEmployeeModel> orderEmployeeModel = findOrderEmployees(order)
-                .stream()
-                .map(employee -> OrderEmployeeModel.builder()
-                        .employee(employee)
-                        .minutesSpent(0)
-                        .build())
-                .toList();
-
         orderModel.setProductOrders(productOrderModel);
-        orderModel.setOrdersEmployee(orderEmployeeModel);
+        assignEmployees(orderModel, findOrderEmployees(order));
 
         int totalItems = orderModel
                 .getProductOrders()
@@ -178,8 +180,6 @@ public class OrderServiceImpl implements OrderService {
 
         productOrderModel.forEach(productOrder -> productOrder.setOrder(orderModel));
 
-        orderEmployeeModel.forEach(orderEmployee -> orderEmployee.setOrder(orderModel));
-
         this.tableService.changeStatus(table.getId(), TableStatus.OCCUPIED);
 
         double totalPrice = this.calculateOrderPrice(orderModel.getProductOrders());
@@ -187,10 +187,12 @@ public class OrderServiceImpl implements OrderService {
         orderModel.setTotalPrice(totalPrice);
         orderModel.setPaid(false);
 
-        OrderModel saved = orderRepository.save(orderModel);
-
         // Descontar inventario al crear la orden
-        moveInventory(quantitiesByProduct(saved), Map.of());
+        stockLedger.apply(orderModel.getProductOrders().stream()
+                .map(line -> new StockLedger.Change(line.getProduct().getId(), line.getStockUses(), 0, line.getQuantity()))
+                .toList());
+
+        OrderModel saved = orderRepository.save(orderModel);
 
         // Notificar en tiempo real
         publishOrderEvent("ORDER_CREATED", saved);
@@ -199,13 +201,50 @@ public class OrderServiceImpl implements OrderService {
         return orderMapper.toDto(saved);
     }
 
+    @Override
+    @Transactional
+    public void createFromSeparacion(SeparacionModel separacion) {
+        String notes = separacion.getNotes() == null ? "" : separacion.getNotes();
+        OrderModel order = OrderModel.builder()
+                .separacion(separacion)
+                .customerName(separacion.displayName())
+                .comment(notes.length() > COMMENT_LENGTH ? notes.substring(0, COMMENT_LENGTH) : notes)
+                .orderStatus(OrderStatus.DELIVERED)
+                .build();
+        // Los insumos ya los descontó la separación
+        separacion.getItems().forEach(item -> order.getProductOrders().add(ProductOrderModel.builder()
+                .order(order)
+                .product(item.getProduct())
+                .productType(item.getProduct().getProductType().getName())
+                .quantity(item.getQuantity())
+                .servedQuantity(item.getQuantity())
+                .unitPrice(item.getUnitPrice())
+                .subtotal(item.getQuantity() * item.getUnitPrice())
+                .build()));
+        order.setTotalItems(order.getProductOrders().stream().mapToInt(ProductOrderModel::getQuantity).sum());
+        order.setTotalPrice(calculateOrderPrice(order.getProductOrders()));
+        assignEmployees(order, currentEmployee().stream().toList());
+
+        publishOrderEvent("ORDER_STATUS_CHANGED", orderRepository.save(order));
+    }
+
+    private static void assignEmployees(OrderModel order, List<EmployeeModel> employees) {
+        order.setOrdersEmployee(employees.stream()
+                .map(employee -> OrderEmployeeModel.builder().order(order).employee(employee).build())
+                .toList());
+    }
+
+    private Optional<EmployeeModel> currentEmployee() {
+        Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
+        return authentication != null && authentication.getPrincipal() instanceof UserModel user
+                ? employeeService.findModelByUserId(user.getId())
+                : Optional.empty();
+    }
+
     /** Quien atiende es el usuario de la sesión; la lista recibida solo se usa si no es un empleado. */
     private List<EmployeeModel> findOrderEmployees(OrderRequestDto order) {
-        Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
-        if (authentication != null && authentication.getPrincipal() instanceof UserModel user) {
-            Optional<EmployeeModel> current = employeeService.findModelByUserId(user.getId());
-            if (current.isPresent()) return List.of(current.get());
-        }
+        Optional<EmployeeModel> current = currentEmployee();
+        if (current.isPresent()) return List.of(current.get());
         return order.getOrderEmployees().stream()
                 .map(employee -> employeeService.findModelById(employee.getEmployeeId()))
                 .toList();
@@ -359,16 +398,6 @@ public class OrderServiceImpl implements OrderService {
 
     @Override
     @Transactional(readOnly = true)
-    public List<OrderResponseDto> findByTableIds(List<Long> tableIds) {
-        List<OrderModel> order = orderRepository
-                .findByTableIdIn(tableIds)
-                .orElseThrow(() -> new ResourceNotFoundException("No pending orders found for the given table IDs"));
-
-        return orderMapper.toDto(order);
-    }
-
-    @Override
-    @Transactional(readOnly = true)
     public OrderModel findModelById(UUID id) {
         return orderRepository
                 .findById(id)
@@ -378,7 +407,7 @@ public class OrderServiceImpl implements OrderService {
     @Override
     @Transactional(readOnly = true)
     public OrderModel findModelByOrderIdInPayment(UUID id) {
-        return orderRepository.findByOrderIdInPaymentModel(id)
+        return orderRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Order not found with id: " + id));
     }
 
@@ -391,6 +420,13 @@ public class OrderServiceImpl implements OrderService {
         if (!currentStatus.isOpen()) {
             throw new IllegalStateException("No se puede modificar un pedido " + currentStatus.getLabel());
         }
+        if (orderModel.getSeparacion() != null) {
+            throw new IllegalStateException("Este pedido cobra una separación ya entregada: no se puede modificar");
+        }
+        if (order.getRevision() != null && !order.getRevision().equals(orderModel.getRevision())) {
+            throw new IllegalStateException("Otra persona modificó este pedido mientras lo editabas. "
+                    + "Ábrelo de nuevo: revisa cómo quedó y repite tu cambio");
+        }
 
         Map<Long, Integer> previousQuantities = quantitiesByProduct(orderModel);
 
@@ -402,6 +438,7 @@ public class OrderServiceImpl implements OrderService {
 
         List<ProductOrderModel> existing = orderModel.getProductOrders();
         Set<Long> seen = new HashSet<>();
+        List<StockLedger.Change> stockChanges = new ArrayList<>();
         Iterator<ProductOrderModel> it = existing.iterator();
         while (it.hasNext()) {
             ProductOrderModel line = it.next();
@@ -415,6 +452,7 @@ public class OrderServiceImpl implements OrderService {
                         "%s: ya se sirvieron %d unidades, no se puede reducir a %d",
                         line.getProduct().getName(), served, newQuantity));
             }
+            stockChanges.add(new StockLedger.Change(productId, line.getStockUses(), line.getQuantity(), newQuantity));
             if (!keep) {
                 it.remove();
                 continue;
@@ -427,13 +465,16 @@ public class OrderServiceImpl implements OrderService {
         newQuantities.forEach((productId, quantity) -> {
             if (seen.contains(productId)) return;
             ProductModel product = productService.findModelById(productId);
-            existing.add(ProductOrderModel.builder()
+            ProductOrderModel line = ProductOrderModel.builder()
                     .order(orderModel)
                     .product(product)
+                    .productType(product.getProductType().getName())
                     .quantity(quantity)
                     .unitPrice(product.getPrice())
                     .subtotal(quantity * product.getPrice())
-                    .build());
+                    .build();
+            stockChanges.add(new StockLedger.Change(productId, line.getStockUses(), 0, quantity));
+            existing.add(line);
         });
 
         int totalItems = existing.stream()
@@ -444,15 +485,16 @@ public class OrderServiceImpl implements OrderService {
         double totalPrice = this.calculateOrderPrice(existing);
         orderModel.setTotalPrice(totalPrice);
 
-        orderModel.setComment(order.getComment() == null ? "" : order.getComment());
-        if (!newQuantities.equals(previousQuantities)) {
-            orderModel.setOrderStatus(statusAfterEdit(orderModel));
-        }
-
-        OrderModel saved = orderRepository.save(orderModel);
+        String comment = order.getComment() == null ? "" : order.getComment();
+        boolean linesChanged = !newQuantities.equals(previousQuantities);
+        if (linesChanged) orderModel.setOrderStatus(statusAfterEdit(orderModel));
+        if (linesChanged || !comment.equals(orderModel.getComment())) orderModel.setRevision(orderModel.getRevision() + 1);
+        orderModel.setComment(comment);
 
         // Ajustar inventario según las diferencias
-        moveInventory(newQuantities, previousQuantities);
+        stockLedger.apply(stockChanges);
+
+        OrderModel saved = orderRepository.save(orderModel);
 
         // Notificar en tiempo real
         publishOrderEvent("ORDER_UPDATED", saved);
@@ -479,6 +521,7 @@ public class OrderServiceImpl implements OrderService {
             // Solo validar si hay incremento
             if (difference > 0) {
                 ProductModel product = productService.findModelById(productId);
+                requireOnSale(product);
                 
                 String stockError = productInventoryService.getStockErrorDetail(productId, BigDecimal.valueOf(difference));
                 
@@ -510,38 +553,6 @@ public class OrderServiceImpl implements OrderService {
             quantities.merge(line.getProduct().getId(), line.getQuantity(), Integer::sum);
         }
         return quantities;
-    }
-
-    private record StockMovement(ProductInventoryResponseDto ingredient, int units) {}
-
-    /**
-     * Lleva el inventario de {@code previous} a {@code current} (unidades por producto):
-     * descuenta lo que aumenta y devuelve lo que disminuye.
-     */
-    private void moveInventory(Map<Long, Integer> current, Map<Long, Integer> previous) {
-        Set<Long> productIds = new HashSet<>(current.keySet());
-        productIds.addAll(previous.keySet());
-
-        List<StockMovement> movements = new ArrayList<>();
-        for (Long productId : productIds) {
-            int difference = current.getOrDefault(productId, 0) - previous.getOrDefault(productId, 0);
-            if (difference == 0) continue;
-            productInventoryService.getRecipeByProductId(productId)
-                    .forEach(ingredient -> movements.add(new StockMovement(ingredient, difference)));
-        }
-
-        // Mismo orden en todos los pedidos para no provocar interbloqueos entre ellos
-        movements.sort(Comparator.comparing(movement -> movement.ingredient().getInventoryId()));
-
-        for (StockMovement movement : movements) {
-            ProductInventoryResponseDto ingredient = movement.ingredient();
-            BigDecimal quantity = ingredient.getQuantity().multiply(BigDecimal.valueOf(Math.abs(movement.units())));
-            if (movement.units() > 0) {
-                inventoryService.deductStock(ingredient.getInventoryId(), quantity, ingredient.getUnitOfMeasure());
-            } else {
-                inventoryService.restoreStock(ingredient.getInventoryId(), quantity, ingredient.getUnitOfMeasure());
-            }
-        }
     }
 
     /** Si queda algo por cocinar el pedido vuelve a cocina; si se quitó lo que faltaba, ya está listo. */
@@ -638,10 +649,10 @@ public class OrderServiceImpl implements OrderService {
     private void restoreUncookedStock(OrderModel order) {
         if (order.getOrderStatus() != OrderStatus.PENDING) return;
 
-        Map<Long, Integer> unserved = new HashMap<>();
-        order.getProductOrders().forEach(line ->
-                unserved.merge(line.getProduct().getId(), unservedUnits(line), Integer::sum));
-        moveInventory(Map.of(), unserved);
+        stockLedger.apply(order.getProductOrders().stream()
+                .map(line -> new StockLedger.Change(line.getProduct().getId(), line.getStockUses(),
+                        line.getQuantity(), line.getQuantity() - unservedUnits(line)))
+                .toList());
     }
 
     @Override
@@ -661,20 +672,30 @@ public class OrderServiceImpl implements OrderService {
     @Override
     @Transactional
     public void revertPayment(OrderModel order) {
+        if (order.getTable() != null) {
+            TableModel table = tableService.findByIdForUpdate(order.getTable().getId());
+            if (!table.getIsActive()) {
+                throw new IllegalStateException("La mesa " + table.getNumber() + " ya no está en uso: no se puede reabrir su pedido");
+            }
+            if (orderRepository.existsByTableIdAndIdNotAndOrderStatusIn(table.getId(), order.getId(), OrderStatus.OPEN)) {
+                throw new IllegalStateException("La mesa " + table.getNumber()
+                        + " ya atiende otro pedido: ciérralo antes de eliminar este pago");
+            }
+        }
         order.setPaid(false);
         order.setPaidAt(null);
         order.setOrderStatus(OrderStatus.DELIVERED);
         OrderModel saved = orderRepository.save(order);
         publishOrderEvent("ORDER_STATUS_CHANGED", saved);
 
-        Long tableId = saved.getTable().getId();
-        tableService.findByIdForUpdate(tableId);
-        tableService.changeStatus(tableId, TableStatus.OCCUPIED);
+        if (saved.getTable() == null) return;
+        tableService.changeStatus(saved.getTable().getId(), TableStatus.OCCUPIED);
         publishTableEvent(saved.getTable(), TableStatus.OCCUPIED);
     }
 
     /** Libera la mesa salvo que la ocupe otro pedido abierto. */
     private void releaseTable(OrderModel order) {
+        if (order.getTable() == null) return;
         Long tableId = order.getTable().getId();
         tableService.findByIdForUpdate(tableId);
         if (orderRepository.existsByTableIdAndIdNotAndOrderStatusIn(tableId, order.getId(), OrderStatus.OPEN)) return;
@@ -714,6 +735,7 @@ public class OrderServiceImpl implements OrderService {
                     .orderId(order.getId() != null ? order.getId().toString() : null)
                     .tableId(order.getTable() != null ? order.getTable().getId().intValue() : null)
                     .tableNumber(order.getTable() != null ? order.getTable().getNumber() : null)
+                    .customerName(order.getCustomerName())
                     .orderStatus(order.getOrderStatus() != null ? order.getOrderStatus().name() : null)
                     .build();
             // Tras el commit: quien reciba el aviso ya puede leer los datos nuevos

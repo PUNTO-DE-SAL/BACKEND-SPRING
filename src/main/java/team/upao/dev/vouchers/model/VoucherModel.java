@@ -1,5 +1,7 @@
 package team.upao.dev.vouchers.model;
 
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 import jakarta.persistence.*;
 import lombok.*;
 import team.upao.dev.payments.model.PaymentModel;
@@ -48,15 +50,19 @@ public class VoucherModel {
     @Enumerated(EnumType.STRING)
     private CurrencyType currency = CurrencyType.PEN;
 
+    @JdbcTypeCode(SqlTypes.NUMERIC)
     private Double igvPercentage;
 
     @Column(nullable = false)
+    @JdbcTypeCode(SqlTypes.NUMERIC)
     private Double totalGravada;
 
     @Column(nullable = false)
+    @JdbcTypeCode(SqlTypes.NUMERIC)
     private Double totalIgv;
 
     @Column(nullable = false)
+    @JdbcTypeCode(SqlTypes.NUMERIC)
     private Double total;
 
     private String observations;

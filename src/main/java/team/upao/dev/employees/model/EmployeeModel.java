@@ -1,5 +1,7 @@
 package team.upao.dev.employees.model;
 
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 import jakarta.persistence.*;
 import lombok.*;
 import lombok.experimental.SuperBuilder;
@@ -23,6 +25,7 @@ import team.upao.dev.users.model.UserModel;
 )
 public class EmployeeModel extends PersonModel {
     @Column(nullable = false)
+    @JdbcTypeCode(SqlTypes.NUMERIC)
     private Double salary;
 
     @ManyToOne(fetch = FetchType.LAZY)

@@ -9,6 +9,7 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.lang.NonNull;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Transactional;
 import team.upao.dev.products.model.ProductModel;
 import team.upao.dev.products.model.ProductTypeModel;
 
@@ -17,13 +18,17 @@ import java.util.Optional;
 
 @Repository
 public interface IProductRepository extends JpaRepository<ProductModel, Long> {
+    boolean existsByProductTypeId(Long productTypeId);
+
+    @Transactional
+    @Modifying
+    @Query("UPDATE ProductModel p SET p.imageUrl = :imageUrl WHERE p.id = :id")
+    void updateImageUrlById(@Param("id") Long id, @Param("imageUrl") String imageUrl);
+
     Optional<ProductModel> findByNameIgnoreCase(String name);
     @Query("SELECT p FROM ProductModel p WHERE" + SearchText.FOLD + "p.name" + SearchText.END_FOLD + "LIKE :pattern ESCAPE '!' ORDER BY p.name")
     List<ProductModel> searchByName(@Param("pattern") String pattern);
     boolean existsByName(String name);
-    @NonNull
-    Page<ProductModel> findAll(@NonNull Pageable pageable);
-
     @Modifying(clearAutomatically = true)
     @Query("update ProductModel p set p.name=:name where p.id=:id")
     @NonNull
@@ -54,5 +59,8 @@ public interface IProductRepository extends JpaRepository<ProductModel, Long> {
     @NonNull
     void updateAvailableById(@Param(value = "id") Long id, @Param(value = "available") Boolean available);
 
-    Page<ProductModel> findAllByProductTypeId(Long productTypeId, Pageable pageable);
+    Page<ProductModel> findAllByActiveTrue(Pageable pageable);
+    Page<ProductModel> findAllByProductTypeIdAndActiveTrue(Long productTypeId, Pageable pageable);
+    boolean existsByNameIgnoreCaseAndActiveTrueAndIdNot(String name, Long id);
+    Optional<ProductModel> findFirstByNameIgnoreCaseAndActiveFalseOrderByIdDesc(String name);
 }

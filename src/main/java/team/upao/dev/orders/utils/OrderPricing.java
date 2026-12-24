@@ -55,8 +55,7 @@ public class OrderPricing {
     }
 
     private static boolean isType(ProductOrderModel line, ProductTypeEnum type) {
-        return line.getProduct() != null && line.getProduct().getProductType() != null
-                && type.name().equalsIgnoreCase(line.getProduct().getProductType().getName());
+        return type.name().equalsIgnoreCase(line.typeName());
     }
 
     /** El precio con que se pidió; el actual del producto solo si la línea no lo guardó. */

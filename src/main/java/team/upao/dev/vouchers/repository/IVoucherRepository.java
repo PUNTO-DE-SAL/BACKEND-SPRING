@@ -51,14 +51,18 @@ public interface IVoucherRepository extends JpaRepository<VoucherModel, Long> {
             """)
     List<VoucherModel> findLatestByPaymentIds(@Param("paymentIds") Collection<Long> paymentIds);
 
-    /** Ventas cuyo último comprobante quedó en alguno de estos estados. */
+    /** Ventas cuyo último comprobante quedó sin confirmar, rechazado o sin respuesta de SUNAT desde antes de la fecha indicada. */
     @Query("""
             SELECT v FROM VoucherModel v
-            WHERE v.paymentModel IS NOT NULL AND v.status IN :statuses
+            WHERE v.paymentModel IS NOT NULL AND (
+                v.status IN (team.upao.dev.vouchers.enums.VoucherStatus.PENDING, team.upao.dev.vouchers.enums.VoucherStatus.REJECTED)
+                OR (v.issuedAt < :waitingSince AND v.status IN (
+                    team.upao.dev.vouchers.enums.VoucherStatus.SENT, team.upao.dev.vouchers.enums.VoucherStatus.VOIDING)))
               AND NOT EXISTS (SELECT o.id FROM VoucherModel o WHERE o.paymentModel = v.paymentModel AND o.id > v.id)
             ORDER BY v.id
             """)
-    List<VoucherModel> findLatestByStatuses(@Param("statuses") Collection<VoucherStatus> statuses);
+    List<VoucherModel> findUnresolved(@Param("waitingSince") Instant waitingSince);
 
-    List<VoucherModel> findTop50ByStatusInAndIssuedAtAfterOrderByIssuedAt(Collection<VoucherStatus> statuses, Instant after);
+    /** Primero los nuevos: unos pocos atascados no deben retrasar a los del día. */
+    List<VoucherModel> findTop200ByStatusInAndIssuedAtAfterOrderByIssuedAtDesc(Collection<VoucherStatus> statuses, Instant after);
 }

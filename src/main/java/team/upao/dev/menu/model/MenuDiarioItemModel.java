@@ -42,20 +42,7 @@ public class MenuDiarioItemModel {
     @Column(nullable = false)
     private Integer estimatedPortions;
 
-    /** Se incrementa al crear un pedido o separación con este producto. */
-    @Column(nullable = false)
-    @Builder.Default
-    private Integer usedPortions = 0;
-
     @CreatedDate
     @Column(nullable = false, updatable = false)
     private Instant createdAt;
-
-    public Integer getRemainingPortions() {
-        return estimatedPortions - usedPortions;
-    }
-
-    public boolean isSoldOut() {
-        return usedPortions >= estimatedPortions;
-    }
 }

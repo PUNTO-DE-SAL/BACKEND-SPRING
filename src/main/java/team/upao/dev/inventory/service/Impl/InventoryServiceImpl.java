@@ -1,6 +1,7 @@
 package team.upao.dev.inventory.service.Impl;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.util.List;
 
 import org.springframework.data.domain.Page;
@@ -26,6 +27,7 @@ import team.upao.dev.inventory.enums.UnitOfMeasure;
 import team.upao.dev.inventory.mapper.InventoryMapper;
 import team.upao.dev.inventory.model.InventoryModel;
 import team.upao.dev.inventory.repository.IInventoryRepository;
+import team.upao.dev.inventory.repository.IProductInventoryRepository;
 import team.upao.dev.inventory.service.InventoryConversionService;
 import team.upao.dev.inventory.service.InventoryService;
 import team.upao.dev.inventory.service.InventoryValidationService;
@@ -36,6 +38,7 @@ import team.upao.dev.inventory.service.InventoryValidationService;
 public class InventoryServiceImpl implements InventoryService {
 
     private final IInventoryRepository inventoryRepository;
+    private final IProductInventoryRepository productInventoryRepository;
     private final InventoryMapper inventoryMapper;
     private final InventoryValidationService validationService;
     private final InventoryConversionService conversionService;
@@ -47,7 +50,7 @@ public class InventoryServiceImpl implements InventoryService {
         log.info("Creando nuevo ítem de inventario: {}", request.getName());
         
         //Validar cantidad
-        validationService.validateQuantity(request.getQuantity());
+        validationService.validateStock(request.getQuantity());
         
         //Validar unidad
         validationService.validateUnit(request.getUnitOfMeasure());
@@ -222,7 +225,9 @@ public class InventoryServiceImpl implements InventoryService {
     public InventoryResponseDto update(Long id, InventoryUpdateDto request) {
         log.info("Actualizando inventario con ID: {}", id);
         
-        InventoryModel existing = this.findModelById(id);
+        // Bloqueado: una venta simultánea espera y descuenta sobre lo que se guarde aquí
+        InventoryModel existing = inventoryRepository.findByIdForUpdate(id)
+                .orElseThrow(() -> new ResourceNotFoundException("Inventario con ID " + id + " no encontrado"));
 
         InventoryType oldType = existing.getType();
         UnitOfMeasure oldUnit = existing.getUnitOfMeasure();
@@ -232,9 +237,11 @@ public class InventoryServiceImpl implements InventoryService {
             existing.setName(request.getName());
         }
         if (request.getQuantity() != null) {
-            validationService.validateQuantity(request.getQuantity());
-            existing.setQuantity(request.getQuantity());
-            log.debug("Cantidad actualizada: {}", request.getQuantity());
+            validationService.validateStock(request.getQuantity());
+            boolean sameUnit = request.getUnitOfMeasure() == null || request.getUnitOfMeasure() == oldUnit;
+            existing.setQuantity(request.getPreviousQuantity() != null && sameUnit
+                    ? existing.getQuantity().add(request.getQuantity()).subtract(request.getPreviousQuantity()).max(BigDecimal.ZERO)
+                    : request.getQuantity());
         }
         if (request.getMinStock() != null) {
             existing.setMinStock(request.getMinStock());
@@ -244,8 +251,7 @@ public class InventoryServiceImpl implements InventoryService {
         }
         if (request.getUnitOfMeasure() != null) {
             validationService.validateUnit(request.getUnitOfMeasure());
-            existing.setUnitOfMeasure(request.getUnitOfMeasure());
-            log.debug("Unidad actualizada: {}", request.getUnitOfMeasure().getSymbol());
+            if (request.getUnitOfMeasure() != oldUnit) changeUnit(existing, request);
         }
 
         try {
@@ -283,6 +289,26 @@ public class InventoryServiceImpl implements InventoryService {
         
         log.info("Inventario actualizado: {}", id);
         return inventoryMapper.toDto(updated);
+    }
+
+    /** Lo que no se envió en la unidad nueva se convierte; entre unidades incompatibles no hay conversión posible. */
+    private void changeUnit(InventoryModel item, InventoryUpdateDto request) {
+        UnitOfMeasure from = item.getUnitOfMeasure();
+        UnitOfMeasure to = request.getUnitOfMeasure();
+        if (from.isCompatible(to)) {
+            if (request.getQuantity() == null) item.setQuantity(convertStock(item.getQuantity(), from, to));
+            if (request.getMinStock() == null) item.setMinStock(convertStock(item.getMinStock(), from, to));
+        } else if (productInventoryRepository.existsByInventoryId(item.getId())) {
+            throw new IllegalStateException(item.getName() + " se usa en recetas medidas en " + from.getSymbol()
+                    + ": quítalo de ellas antes de cambiarlo a " + to.getSymbol());
+        } else if (request.getQuantity() == null) {
+            throw new IllegalArgumentException("Indica la cantidad en " + to.getSymbol() + ": no se puede convertir desde " + from.getSymbol());
+        }
+        item.setUnitOfMeasure(to);
+    }
+
+    private static BigDecimal convertStock(BigDecimal quantity, UnitOfMeasure from, UnitOfMeasure to) {
+        return from.convertTo(quantity, to).setScale(6, RoundingMode.HALF_UP);
     }
 
     @Override

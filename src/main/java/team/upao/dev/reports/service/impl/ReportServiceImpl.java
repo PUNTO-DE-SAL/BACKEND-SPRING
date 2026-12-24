@@ -135,12 +135,12 @@ public class ReportServiceImpl implements ReportService {
 
         List<Object[]> rows = em.createNativeQuery("""
                 WITH lines AS (
-                    SELECT po.product_id, po.quantity, po.unit_price, UPPER(pt.name) AS type_name,
-                           SUM(CASE WHEN UPPER(pt.name) = 'SEGUNDOS' THEN po.quantity ELSE 0 END)
+                    SELECT po.product_id, po.quantity, po.unit_price, UPPER(COALESCE(po.product_type, pt.name)) AS type_name,
+                           SUM(CASE WHEN UPPER(COALESCE(po.product_type, pt.name)) = 'SEGUNDOS' THEN po.quantity ELSE 0 END)
                                OVER (PARTITION BY po.order_id) AS mains,
-                           SUM(CASE WHEN UPPER(pt.name) = 'ENTRADAS' THEN po.quantity ELSE 0 END)
+                           SUM(CASE WHEN UPPER(COALESCE(po.product_type, pt.name)) = 'ENTRADAS' THEN po.quantity ELSE 0 END)
                                OVER (PARTITION BY po.order_id) AS starters,
-                           SUM(CASE WHEN UPPER(pt.name) = 'ENTRADAS' THEN po.quantity ELSE 0 END)
+                           SUM(CASE WHEN UPPER(COALESCE(po.product_type, pt.name)) = 'ENTRADAS' THEN po.quantity ELSE 0 END)
                                OVER (PARTITION BY po.order_id ORDER BY po.unit_price DESC, po.id) AS starters_so_far
                     FROM product_order po
                     JOIN orders o ON po.order_id = o.id

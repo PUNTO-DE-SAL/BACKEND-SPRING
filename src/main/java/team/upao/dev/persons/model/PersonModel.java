@@ -16,7 +16,6 @@ import java.time.Instant;
 @Table(
         name = "persons",
         indexes = {
-                @Index(name = "idx_persons_phone", columnList = "phone"),
                 @Index(name = "idx_persons_name", columnList = "name"),
                 @Index(name = "idx_persons_lastname", columnList = "lastname")
         }

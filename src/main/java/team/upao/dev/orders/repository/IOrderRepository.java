@@ -10,8 +10,10 @@ import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 import team.upao.dev.orders.enums.OrderStatus;
 import team.upao.dev.orders.model.OrderModel;
+import team.upao.dev.separaciones.dto.SeparacionOrderDto;
 
 import java.time.Instant;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -28,20 +30,20 @@ public interface IOrderRepository extends JpaRepository<OrderModel, UUID> {
                             @Param("start") Instant start, @Param("end") Instant end, Pageable pageable);
     Page<OrderModel> findAllByOrderStatusIn(Pageable pageable, List<OrderStatus> orderStatuses);
     Page<OrderModel> findAllByTableIdInAndOrderStatusIn(Pageable pageable, List<Long> tableIds, List<OrderStatus> orderStatuses);
-    Optional<List<OrderModel>> findByTableIdIn(List<Long> tableIds);
     Page<OrderModel> findAllByTableIdAndOrderStatusNotIn(Pageable pageable, Long tableId, List<OrderStatus> excluded);
     Page<OrderModel> findAllByTableNumberAndOrderStatusNotIn(Pageable pageable, String number, List<OrderStatus> excluded);
     boolean existsByTableId(Long tableId);
     boolean existsByTableIdAndOrderStatusIn(Long tableId, List<OrderStatus> orderStatuses);
     boolean existsByTableIdAndIdNotAndOrderStatusIn(Long tableId, UUID id, List<OrderStatus> orderStatuses);
 
+    @Query("""
+            SELECT new team.upao.dev.separaciones.dto.SeparacionOrderDto(o.separacion.id, o.id, o.orderStatus)
+            FROM OrderModel o WHERE o.separacion.id IN :separacionIds
+            """)
+    List<SeparacionOrderDto> findBySeparacionIds(@Param("separacionIds") Collection<Long> separacionIds);
+
     /** Bloquea la fila: evita cobrar, cancelar o editar el mismo pedido en paralelo. */
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("SELECT o FROM OrderModel o WHERE o.id = :id")
     Optional<OrderModel> findByIdForUpdate(@Param("id") UUID id);
-
-    @Query("SELECT o FROM OrderModel o" +
-            " LEFT JOIN PaymentModel p ON o.id = p.order.id " +
-            " WHERE o.id = :orderId")
-    Optional<OrderModel> findByOrderIdInPaymentModel(@Param("orderId") UUID orderId);
 }

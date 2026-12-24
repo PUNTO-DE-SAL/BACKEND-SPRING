@@ -15,5 +15,4 @@ public interface CustomerService extends BaseService<CustomerRequestRequestDto, 
     List<CustomerResponseDto> findByDocument(String document);
     List<CustomerResponseDto> search(String text);
     CustomerModel findModelById(Long id);
-    CustomerModel findModelByCustomerIdInPayment(Long id);
 }
