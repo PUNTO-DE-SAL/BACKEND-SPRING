@@ -50,7 +50,7 @@ public class InventoryConversionService {
         );
         
         log.info(
-            "✅ Cantidad convertida: {} {} = {} {}",
+            "Cantidad convertida: {} {} = {} {}",
             recipe.getQuantity(), recipe.getUnitOfMeasure().getSymbol(),
             converted, inventory.getUnitOfMeasure().getSymbol()
         );

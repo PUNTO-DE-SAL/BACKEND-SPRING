@@ -149,9 +149,11 @@ public class VoucherServiceImpl implements VoucherService {
 
         VoucherModel voucher = VoucherModel.builder().voucherType(request.type()).paymentModel(payment).build();
         buildDocument(voucher);
-        identifyCustomer(voucher, request.customerId() == null
+        CustomerModel customer = request.customerId() == null
                 ? payment.getCustomer()
-                : customerService.findModelById(request.customerId()));
+                : customerService.findModelById(request.customerId());
+        if (customer != null) customerService.requireVerifiedDocument(customer);
+        identifyCustomer(voucher, customer);
 
         String series = settings.series(request.type());
         voucherRepository.lockSeries(series);

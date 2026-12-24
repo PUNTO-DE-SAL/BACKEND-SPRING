@@ -18,6 +18,7 @@ import team.upao.dev.customers.service.CustomerService;
 import team.upao.dev.common.dto.PaginationRequestDto;
 import team.upao.dev.common.dto.PaginationResponseDto;
 import team.upao.dev.common.utils.PaginationUtils;
+import team.upao.dev.integrations.factiliza.service.FactilizaService;
 import team.upao.dev.exceptions.DuplicateResourceException;
 import team.upao.dev.exceptions.ResourceNotFoundException;
 
@@ -30,6 +31,7 @@ public class CustomerServiceImpl implements CustomerService {
     private static final Limit MAX_RESULTS = Limit.of(50);
     private final ICustomerRepository customerRepository;
     private final CustomerMapper customerMapper;
+    private final FactilizaService factilizaService;
 
     /** Id que no tiene ningún cliente guardado. */
     private static final long NEW = -1;
@@ -57,6 +59,14 @@ public class CustomerServiceImpl implements CustomerService {
         });
     }
 
+    @Override
+    public void requireVerifiedDocument(CustomerModel customer) {
+        if (orNull(customer.getDocumentNumber()) != null && !customer.isDocumentVerified()) {
+            throw new IllegalArgumentException("Falta consultar el documento " + customer.getDocumentNumber() + " de "
+                    + customer.getName() + ". Consúltalo al elegir el cliente, o quítalo para usar solo su nombre");
+        }
+    }
+
     private DocumentType choiceDocumentType(String documentNumber) {
         if (documentNumber.length() == 8) {
             return DocumentType.DNI;
@@ -76,6 +86,7 @@ public class CustomerServiceImpl implements CustomerService {
         if (customerModel.getDocumentNumber() != null) {
             customerModel.setDocumentType(this.choiceDocumentType(customerModel.getDocumentNumber()));
             requireFreeDocument(customerModel.getDocumentNumber(), NEW);
+            customerModel.setDocumentVerified(factilizaService.wasConsulted(customerModel.getDocumentNumber()));
         }
 
         return customerMapper.toDto(customerRepository.save(customerModel));
@@ -121,10 +132,19 @@ public class CustomerServiceImpl implements CustomerService {
         client.setPhone(freePhone(clientRequestDto.getPhone(), id));
 
         String document = orNull(clientRequestDto.getDocumentNumber());
-        if (document != null && !document.equals(client.getDocumentNumber())) {
-            client.setDocumentType(this.choiceDocumentType(document));
-            requireFreeDocument(document, id);
-            client.setDocumentNumber(document);
+        if (document != null) {
+            boolean unchanged = document.equals(client.getDocumentNumber());
+            if (!unchanged) {
+                client.setDocumentType(this.choiceDocumentType(document));
+                requireFreeDocument(document, id);
+                client.setDocumentNumber(document);
+            }
+            client.setDocumentVerified(unchanged && client.isDocumentVerified() || factilizaService.wasConsulted(document));
+        } else if (clientRequestDto.getDocumentNumber() != null) {
+            // Vacío lo quita; sin indicarlo se conserva
+            client.setDocumentNumber(null);
+            client.setDocumentType(null);
+            client.setDocumentVerified(false);
         }
         if (clientRequestDto.getDepartment() != null) client.setDepartament(clientRequestDto.getDepartment());
         if (clientRequestDto.getProvince() != null)   client.setProvince(clientRequestDto.getProvince());
