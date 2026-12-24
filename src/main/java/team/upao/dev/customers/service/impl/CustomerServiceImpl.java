@@ -1,5 +1,7 @@
 package team.upao.dev.customers.service.impl;
 
+import org.springframework.data.domain.Limit;
+import team.upao.dev.common.utils.SearchText;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -26,6 +28,7 @@ import java.util.List;
 @Service
 @RequiredArgsConstructor
 public class CustomerServiceImpl implements CustomerService {
+    private static final Limit MAX_RESULTS = Limit.of(50);
     private final ICustomerRepository customerRepository;
     private final CustomerMapper customerMapper;
 
@@ -148,14 +151,11 @@ public class CustomerServiceImpl implements CustomerService {
 
     @Override
     public List<CustomerResponseDto> findByDocument(String document) {
-        List<CustomerModel> client = customerRepository
-                .findByDocumentNumberContaining(document).stream().toList();
-
-        return customerMapper.toDto(client);
+        return customerMapper.toDto(customerRepository.findByDocumentNumberContaining(document, MAX_RESULTS));
     }
 
     @Override
-    public List<CustomerResponseDto> searchByName(String name) {
-        return customerMapper.toDto(customerRepository.findByNameContainingIgnoreCase(name));
+    public List<CustomerResponseDto> search(String text) {
+        return customerMapper.toDto(customerRepository.search(SearchText.contains(text), MAX_RESULTS));
     }
 }

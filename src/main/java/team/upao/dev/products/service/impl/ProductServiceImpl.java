@@ -1,5 +1,6 @@
 package team.upao.dev.products.service.impl;
 
+import team.upao.dev.common.utils.SearchText;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -124,9 +125,7 @@ public class ProductServiceImpl implements ProductService {
 
     @Override
     public List<ProductResponseDto> findByNameContaining(String name) {
-        List<ProductModel> products = productRepository
-                .findByNameContainingIgnoreCase(name)
-                .orElseThrow(() -> new ResourceNotFoundException("No products found containing name: " + name));
+        List<ProductModel> products = productRepository.searchByName(SearchText.contains(name));
 
         return productMapper.toDto(products)
                 .stream()

@@ -1,5 +1,6 @@
 package team.upao.dev.products.repository;
 
+import team.upao.dev.common.utils.SearchText;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
@@ -17,7 +18,8 @@ import java.util.Optional;
 @Repository
 public interface IProductRepository extends JpaRepository<ProductModel, Long> {
     Optional<ProductModel> findByNameIgnoreCase(String name);
-    Optional<List<ProductModel>> findByNameContainingIgnoreCase(String name);
+    @Query("SELECT p FROM ProductModel p WHERE" + SearchText.FOLD + "p.name" + SearchText.END_FOLD + "LIKE :pattern ESCAPE '!' ORDER BY p.name")
+    List<ProductModel> searchByName(@Param("pattern") String pattern);
     boolean existsByName(String name);
     @NonNull
     Page<ProductModel> findAll(@NonNull Pageable pageable);
