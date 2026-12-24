@@ -1,5 +1,9 @@
 package team.upao.dev.payments.service.impl;
 
+import team.upao.dev.payments.dto.PaymentFilterDto;
+import team.upao.dev.common.utils.BusinessTime;
+import team.upao.dev.common.utils.SearchText;
+import java.util.Objects;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
@@ -11,6 +15,12 @@ import team.upao.dev.common.dto.PaginationResponseDto;
 import team.upao.dev.common.utils.AfterCommit;
 import team.upao.dev.common.utils.PaginationUtils;
 import team.upao.dev.customers.model.CustomerModel;
+import java.util.Map;
+import java.util.function.Function;
+import java.util.stream.Collectors;
+import team.upao.dev.payments.dto.PaymentVoucherDto;
+import team.upao.dev.shifts.repository.IShiftRepository;
+import team.upao.dev.vouchers.model.VoucherModel;
 import team.upao.dev.customers.service.CustomerService;
 import team.upao.dev.exceptions.ResourceNotFoundException;
 import team.upao.dev.integrations.culqi.client.CulqiProvider;
@@ -24,6 +34,7 @@ import team.upao.dev.payments.mapper.PaymentMapper;
 import team.upao.dev.payments.model.PaymentModel;
 import team.upao.dev.payments.repository.IPaymentRepository;
 import team.upao.dev.payments.service.PaymentService;
+import team.upao.dev.vouchers.repository.IVoucherRepository;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
@@ -41,6 +52,8 @@ public class PaymentServiceImpl implements PaymentService {
     private final CustomerService customerService;
     private final IPaymentRepository paymentRepository;
     private final PaymentMapper paymentMapper;
+    private final IVoucherRepository voucherRepository;
+    private final IShiftRepository shiftRepository;
 
     private final CulqiProvider culqiProvider;
 
@@ -57,6 +70,11 @@ public class PaymentServiceImpl implements PaymentService {
             throw new IllegalArgumentException("Los cobros con el QR de Culqi se registran a través de Culqi");
         }
 
+        // El turno queda bloqueado hasta guardar el pago: si alguien lo cierra a la vez, este efectivo ya cuenta
+        if (request.getPaymentType() == PaymentType.CASH && shiftRepository.lockOpen().isEmpty()) {
+            throw new IllegalStateException("No hay un turno de caja abierto: ábrelo en Turnos para cobrar en efectivo");
+        }
+
         OrderModel order = orderService.findModelByIdForUpdate(request.getOrderId());
         PaymentModel payment = payableRecord(order);
         cancelPendingWalletCharge(payment);
@@ -68,7 +86,7 @@ public class PaymentServiceImpl implements PaymentService {
         payment.setCurrencyCode("PEN");
         payment.setDescription(describe(request, order));
         payment.setOrder(order);
-        payment.setCustomer(findCustomer(request.getCustomerId()));
+        payment.setCustomer(findCustomer(request.getCustomerId(), order));
         payment.setPaymentType(request.getPaymentType());
         payment.setState(PAID);
         payment.setTotalFee(null);
@@ -118,7 +136,7 @@ public class PaymentServiceImpl implements PaymentService {
         payment.setCurrencyCode(culqiOrder.getCurrencyCode());
         payment.setDescription(describe(culqiOrder, order));
         payment.setOrder(order);
-        payment.setCustomer(findCustomer(culqiOrder.getCustomerId()));
+        payment.setCustomer(findCustomer(culqiOrder.getCustomerId(), order));
         payment.setPaymentType(PaymentType.MOBILE_WALLET);
         payment.setState(culqiOrder.getState());
         payment.setTotalFee(culqiOrder.getTotalFee());
@@ -194,11 +212,11 @@ public class PaymentServiceImpl implements PaymentService {
         AfterCommit.run(() -> CompletableFuture.runAsync(() -> culqiProvider.deleteOrder(externalId)));
     }
 
-    private CustomerModel findCustomer(Long customerId) {
+    /** El elegido al cobrar o, si no se eligió, el de la separación. */
+    private CustomerModel findCustomer(Long customerId, OrderModel order) {
         // Las versiones anteriores del frontend envían 0 cuando no hay cliente
-        return customerId == null || customerId == 0
-                ? null
-                : customerService.findModelByCustomerIdInPayment(customerId);
+        if (customerId != null && customerId != 0) return customerService.findModelById(customerId);
+        return order.getSeparacion() == null ? null : order.getSeparacion().getCustomer();
     }
 
     private static int totalInCents(OrderModel order) {
@@ -223,7 +241,7 @@ public class PaymentServiceImpl implements PaymentService {
     public PaymentResponseDto findById(Long id) {
         PaymentModel paymentModel = paymentRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Payment not found with id: " + id));
-        return paymentMapper.toDto(paymentModel);
+        return withVouchers(List.of(paymentMapper.toDto(paymentModel))).getFirst();
     }
 
     @Override
@@ -236,26 +254,32 @@ public class PaymentServiceImpl implements PaymentService {
     @Transactional(readOnly = true)
     public Optional<PaymentResponseDto> findByOrderId(UUID orderId) {
         return paymentRepository.findByOrderId(orderId)
-                .map(paymentMapper::toDto);
+                .map(payment -> withVouchers(List.of(paymentMapper.toDto(payment))).getFirst());
+    }
+
+    private List<PaymentResponseDto> withVouchers(List<PaymentResponseDto> payments) {
+        if (payments.isEmpty()) return payments;
+        Map<Long, VoucherModel> latest = voucherRepository.findLatestByPaymentIds(payments.stream().map(PaymentResponseDto::getId).toList())
+                .stream().collect(Collectors.toMap(voucher -> voucher.getPaymentModel().getId(), Function.identity()));
+        payments.forEach(payment -> {
+            VoucherModel voucher = latest.get(payment.getId());
+            if (voucher != null) payment.setVoucher(PaymentVoucherDto.of(voucher));
+        });
+        return payments;
     }
 
     @Override
     @Transactional(readOnly = true)
-    public PaginationResponseDto<PaymentResponseDto> findAll(PaginationRequestDto paginationRequestDto, String status, PaymentType paymentType) {
+    public PaginationResponseDto<PaymentResponseDto> findAll(PaginationRequestDto paginationRequestDto, PaymentFilterDto filter) {
         final Pageable pageable = PaginationUtils.getPageable(paginationRequestDto);
-        final Page<PaymentModel> entities;
+        final Page<PaymentModel> entities = paymentRepository.search(filter.status(), filter.paymentType(),
+                Boolean.TRUE.equals(filter.withoutVoucher()), Objects.requireNonNullElse(filter.tableNumber(), "").trim(),
+                BusinessTime.filterStart(filter.from()), BusinessTime.filterEnd(filter.to()),
+                SearchText.id(filter.q()), SearchText.containsUnlessShortNumber(filter.q()), pageable);
 
-        if (status != null && paymentType != null) {
-            entities = paymentRepository.findAllByStateAndPaymentType(pageable, status, paymentType);
-        } else if (status != null) {
-            entities = paymentRepository.findAllByState(pageable, status);
-        } else if (paymentType != null) {
-            entities = paymentRepository.findAllByPaymentType(pageable, paymentType);
-        } else {
-            entities = paymentRepository.findAll(pageable);
-        }
-
-        final List<PaymentResponseDto> dtos = paymentMapper.toDto(entities.getContent());
+        final List<PaymentResponseDto> dtos = withVouchers(paymentMapper.toDto(entities.getContent()));
+        // La respuesta de la pasarela solo hace falta en el detalle
+        dtos.forEach(payment -> payment.setRawResponse(null));
         return PaginationResponseDto.<PaymentResponseDto>builder()
                 .content(dtos)
                 .totalPages(entities.getTotalPages())
@@ -280,6 +304,13 @@ public class PaymentServiceImpl implements PaymentService {
     public String delete(Long id) {
         PaymentModel payment = findModelById(id);
         OrderModel order = orderService.findModelByIdForUpdate(payment.getOrder().getId());
+        if (voucherRepository.existsActiveByPaymentId(id)) {
+            throw new IllegalStateException("El pago tiene un comprobante vigente: anúlalo antes de eliminar el pago");
+        }
+        if (payment.getPaymentType() == PaymentType.CASH && payment.getPaidAt() != null
+                && shiftRepository.existsClosedAt(payment.getPaidAt())) {
+            throw new IllegalStateException("Este efectivo ya se contó en un turno cerrado: el pago no se puede eliminar");
+        }
         paymentRepository.delete(payment);
         // Sin su pago, el pedido vuelve a quedar por cobrar
         if (PAID.equalsIgnoreCase(payment.getState()) && order.getOrderStatus() == OrderStatus.PAID) {

@@ -15,9 +15,14 @@ import java.util.Optional;
 
 @Repository
 public interface ITableRepository extends JpaRepository<TableModel, Long> {
-    Page<TableModel> findAllByStatus(Pageable pageable, TableStatus status);
-    Optional<TableModel> findByNumber(String number);
-    Boolean existsByNumber(String number);
+    /** Mesas en uso, por número: "2" va antes que "10" aunque la columna sea texto. */
+    @Query("SELECT t FROM TableModel t WHERE t.isActive = true ORDER BY LENGTH(t.number), t.number")
+    Page<TableModel> findAllActive(Pageable pageable);
+
+    @Query("SELECT t FROM TableModel t WHERE t.isActive = true AND t.status = :status ORDER BY LENGTH(t.number), t.number")
+    Page<TableModel> findAllActiveByStatus(Pageable pageable, @Param("status") TableStatus status);
+
+    Optional<TableModel> findByNumberAndIsActiveTrue(String number);
 
     /** Bloquea la mesa: dos pedidos a la vez no pueden abrirse sobre ella. */
     @Lock(LockModeType.PESSIMISTIC_WRITE)

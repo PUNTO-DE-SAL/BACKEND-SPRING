@@ -1,10 +1,15 @@
 package team.upao.dev.products.model;
 
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 import com.fasterxml.jackson.annotation.JsonBackReference;
 import jakarta.persistence.*;
 import lombok.*;
+import team.upao.dev.inventory.model.StockUse;
 import team.upao.dev.orders.model.OrderModel;
-import team.upao.dev.products.enums.ProductOrderStatus;
+
+import java.util.ArrayList;
+import java.util.List;
 
 
 @Getter @Setter
@@ -24,19 +29,26 @@ public class ProductOrderModel {
     private Integer quantity;
 
     @Column(nullable = false)
+    @JdbcTypeCode(SqlTypes.NUMERIC)
     private Double unitPrice;
 
     @Column(nullable = false)
+    @JdbcTypeCode(SqlTypes.NUMERIC)
     private Double subtotal;
 
     @Column(nullable = false)
     @Builder.Default
     private Integer servedQuantity = 0;
 
-    @Enumerated(EnumType.STRING)
-    @Column(nullable = false)
+    /** Tipo del producto al venderlo: decide el precio aunque luego cambie de categoría. */
+    @Column(length = 255)
+    private String productType;
+
+    /** Insumos descontados por esta línea. */
     @Builder.Default
-    private ProductOrderStatus status = ProductOrderStatus.PENDING;
+    @ElementCollection
+    @CollectionTable(name = "product_order_stock", joinColumns = @JoinColumn(name = "product_order_id"))
+    private List<StockUse> stockUses = new ArrayList<>();
 
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "order_id", nullable = false)
@@ -46,4 +58,10 @@ public class ProductOrderModel {
     @JoinColumn(name = "product_id", nullable = false)
     @JsonBackReference("order-productOrders")
     private ProductModel product;
+
+    /** Las ventas anteriores a este dato usan el tipo actual del producto. */
+    public String typeName() {
+        if (productType != null) return productType;
+        return product == null || product.getProductType() == null ? null : product.getProductType().getName();
+    }
 }

@@ -1,5 +1,7 @@
 package team.upao.dev.pensionistas.model;
 
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 import team.upao.dev.common.utils.BusinessTime;
 import jakarta.persistence.*;
 import lombok.*;
@@ -40,8 +42,14 @@ public class PensionistaConsumoModel {
     @Builder.Default
     private LocalDate date = BusinessTime.today();
 
-    /** Precio del plan vigente al momento del consumo. */
+    /** Menús consumidos. */
     @Column(nullable = false)
+    @Builder.Default
+    private Integer credits = 1;
+
+    /** Valor de esos menús con el precio del plan acordado al separarlos. */
+    @Column(nullable = false)
+    @JdbcTypeCode(SqlTypes.NUMERIC)
     private Double priceApplied;
 
     @CreatedDate

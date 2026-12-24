@@ -23,6 +23,9 @@ public class WsOrderEvent {
 
     private String orderId;
     private Integer tableId;
+    private String tableNumber;
+    /** A nombre de quién está, si no tiene mesa */
+    private String customerName;
     private String orderStatus;
 
     @Builder.Default

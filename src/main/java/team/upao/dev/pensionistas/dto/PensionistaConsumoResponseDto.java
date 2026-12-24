@@ -12,5 +12,6 @@ public class PensionistaConsumoResponseDto {
     private Long id;
     private LocalDate date;
     private Double priceApplied;
+    private Integer credits;
     private Long separacionId;
 }

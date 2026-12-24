@@ -24,7 +24,6 @@ import java.util.UUID;
 @AllArgsConstructor
 @Entity
 @Table(name = "payments", indexes = {
-        @Index(name = "idx_payments_order_number", columnList = "order_number"),
         @Index(name = "idx_payments_external_id", columnList = "external_id")
 })
 public class PaymentModel {
@@ -87,8 +86,7 @@ public class PaymentModel {
     @Column
     private Instant paidAt;
 
-    @Lob
-    @Column(name = "raw_response", nullable = false, columnDefinition = "LONGTEXT")
+    @Column(name = "raw_response", nullable = false, columnDefinition = "text")
     private String rawResponse;
 
     @CreationTimestamp

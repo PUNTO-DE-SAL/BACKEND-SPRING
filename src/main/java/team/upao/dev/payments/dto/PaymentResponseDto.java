@@ -76,4 +76,7 @@ public class PaymentResponseDto {
     private Instant createdAt;
 
     private Instant modifiedAt;
+
+    /** null si nunca se emitió uno */
+    private PaymentVoucherDto voucher;
 }

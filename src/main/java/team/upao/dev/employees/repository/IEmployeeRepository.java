@@ -20,4 +20,7 @@ public interface IEmployeeRepository extends JpaRepository<EmployeeModel, Long> 
             ORDER BY e.name, e.lastname
             """)
     List<EmployeeOptionDto> findOptions();
+
+    @Query("SELECT e FROM EmployeeModel e JOIN FETCH e.user u ORDER BY u.isActive DESC, e.name, e.lastname")
+    List<EmployeeModel> findStaff();
 }

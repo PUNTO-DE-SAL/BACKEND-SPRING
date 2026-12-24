@@ -18,10 +18,11 @@ import java.time.Instant;
 @AllArgsConstructor
 public class WsTableEvent {
 
-    /** TABLE_STATUS_CHANGED */
+    /** TABLE_STATUS_CHANGED | TABLES_CHANGED (se creó, editó o eliminó una mesa) */
     private String type;
 
     private Long tableId;
+    private String tableNumber;
     private String tableStatus;   // AVAILABLE | OCCUPIED | RESERVED
 
     @Builder.Default

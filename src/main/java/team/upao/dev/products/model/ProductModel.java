@@ -1,5 +1,7 @@
 package team.upao.dev.products.model;
 
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 import jakarta.persistence.*;
 import lombok.*;
 
@@ -30,6 +32,7 @@ public class ProductModel {
         private String description;
 
         @Column(nullable = false)
+        @JdbcTypeCode(SqlTypes.NUMERIC)
         private Double price;
 
         @Column(nullable = false, columnDefinition = "BOOLEAN DEFAULT TRUE")
@@ -55,13 +58,4 @@ public class ProductModel {
         @ManyToOne(fetch = FetchType.EAGER)
         @JoinColumn(name = "inventory_id", nullable = true)
         private InventoryModel inventoryItem;
-
-        @Builder.Default
-        @OneToMany(mappedBy = "product", fetch = FetchType.LAZY, cascade = CascadeType.ALL)
-        private List<ProductOrderModel> productOrders = new ArrayList<>();
-
-        // Relación con la tabla ProductInventoryModel
-        @OneToMany(mappedBy = "product", fetch = FetchType.LAZY, cascade = CascadeType.ALL)
-        @Builder.Default
-        private List<ProductInventoryModel> productInventory = new ArrayList<>();
 }

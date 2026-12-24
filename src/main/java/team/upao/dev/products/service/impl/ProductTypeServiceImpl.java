@@ -1,5 +1,6 @@
 package team.upao.dev.products.service.impl;
 
+import team.upao.dev.products.repository.IProductRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
@@ -25,6 +26,7 @@ import java.util.List;
 @RequiredArgsConstructor
 public class ProductTypeServiceImpl implements ProductTypeService {
     private final IProductTypeRepository productTypeRepository;
+    private final IProductRepository productRepository;
     private final ProductTypeMapper productTypeMapper;
 
     @Override
@@ -135,6 +137,11 @@ public class ProductTypeServiceImpl implements ProductTypeService {
     @Transactional
     public String delete(Long id) {
         ProductTypeModel productType = findModelById(id);
+        // También cuentan los productos eliminados: sus ventas siguen en el historial
+        if (productRepository.existsByProductTypeId(id)) {
+            throw new IllegalStateException("La categoría " + productType.getName()
+                    + " tiene productos y no se puede eliminar");
+        }
         productTypeRepository.delete(productType);
         return "Product type with id " + id + " deleted successfully.";
     }

@@ -25,7 +25,6 @@ import java.util.List;
 @Table(
         name = "\"user\"",
         indexes = {
-                @Index(name = "idx_user_email", columnList = "email"),
                 @Index(name = "idx_user_username", columnList = "username")
         }
 )

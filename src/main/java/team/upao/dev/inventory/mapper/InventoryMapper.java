@@ -5,6 +5,7 @@ import org.springframework.stereotype.Component;
 import team.upao.dev.inventory.dto.InventoryRequestDto;
 import team.upao.dev.inventory.dto.InventoryResponseDto;
 import team.upao.dev.inventory.model.InventoryModel;
+import java.math.BigDecimal;
 import java.util.List;
 
 @Component
@@ -18,6 +19,7 @@ public class InventoryMapper {
                 .quantity(dto.getQuantity())
                 .type(dto.getType())
                 .unitOfMeasure(dto.getUnitOfMeasure())
+                .minStock(dto.getMinStock() != null ? dto.getMinStock() : BigDecimal.ZERO)
                 .build();
     }
     
@@ -29,6 +31,7 @@ public class InventoryMapper {
                 .quantity(model.getQuantity())
                 .type(model.getType())
                 .unitOfMeasure(model.getUnitOfMeasure())
+                .minStock(model.getMinStock())
                 .build();
     }
     

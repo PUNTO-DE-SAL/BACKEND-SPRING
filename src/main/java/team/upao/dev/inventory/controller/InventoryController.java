@@ -35,6 +35,12 @@ public class InventoryController {
         return ResponseEntity.status(HttpStatus.CREATED).body(inventoryService.create(request));
     }
 
+    /** Insumos, bebidas y descartables que llegaron a su stock mínimo. */
+    @GetMapping("/low-stock")
+    public ResponseEntity<List<InventoryResponseDto>> findLowStock() {
+        return ResponseEntity.ok(inventoryService.findLowStock());
+    }
+
     /**
      * HU4: Obtener un ítem específico del inventario
      * GET /inventory/{id}

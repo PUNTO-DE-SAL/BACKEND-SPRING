@@ -19,7 +19,7 @@ jobs:
     timeout-minutes: 20
     services:
       postgres:
-        image: postgres:15.17-trixie
+        image: postgres:18
         env:
           POSTGRES_PASSWORD: test
           POSTGRES_DB: pds_test

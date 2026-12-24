@@ -29,5 +29,8 @@ public class InventoryModel {
     @Column(nullable = false)
     private UnitOfMeasure unitOfMeasure; // Unidad de medida para los insumos (ej. kg, litro, unidad)
 
-    // Getters y setters
+    /** Con esta cantidad o menos se avisa que queda poco; 0 avisa solo al agotarse. */
+    @Builder.Default
+    @Column(nullable = false)
+    private BigDecimal minStock = BigDecimal.ZERO;
 }

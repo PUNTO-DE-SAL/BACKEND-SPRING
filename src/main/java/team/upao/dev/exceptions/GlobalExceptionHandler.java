@@ -1,11 +1,17 @@
 package team.upao.dev.exceptions;
 
 
+import org.hibernate.query.sqm.UnknownPathException;
+import org.springframework.data.core.PropertyReferenceException;
+import org.springframework.dao.InvalidDataAccessApiUsageException;
+import org.springframework.dao.QueryTimeoutException;
+import org.springframework.dao.PessimisticLockingFailureException;
 import team.upao.dev.integrations.factiliza.exception.FactilizaClientException;
 import lombok.*;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DataAccessException;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.AccessDeniedException;
@@ -38,6 +44,13 @@ public class GlobalExceptionHandler {
         return buildResponseEntity(new ApiError(HttpStatus.CONFLICT, ex.getMessage(), request.getDescription(false)));
     }
 
+    @ExceptionHandler(TooManyAttemptsException.class)
+    public ResponseEntity<ApiError> handleTooManyAttempts(TooManyAttemptsException ex, WebRequest request) {
+        return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
+                .header(HttpHeaders.RETRY_AFTER, String.valueOf(ex.getRetryAfterSeconds()))
+                .body(new ApiError(HttpStatus.TOO_MANY_REQUESTS, ex.getMessage(), request.getDescription(false)));
+    }
+
     @ExceptionHandler(IllegalArgumentException.class)
     public ResponseEntity<ApiError> handlerArgumentException(IllegalArgumentException ex, WebRequest request) {
         return buildResponseEntity(new ApiError(HttpStatus.BAD_REQUEST, ex.getMessage(), request.getDescription(false)));
@@ -50,6 +63,24 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(DataAccessException.class)
     public ResponseEntity<ApiError> handleDatabaseException(DataAccessException ex, WebRequest request) {
+        return unexpected(ex, request);
+    }
+
+    /** Otra operación retiene el registro o la base tardó demasiado: se puede reintentar. */
+    @ExceptionHandler({PessimisticLockingFailureException.class, QueryTimeoutException.class})
+    public ResponseEntity<ApiError> handleBusy(DataAccessException ex, WebRequest request) {
+        log.warn("Registro ocupado en {}: {}", request.getDescription(false), ex.getMostSpecificCause().getMessage());
+        return buildResponseEntity(new ApiError(HttpStatus.CONFLICT, "Otra persona está usando este registro. Inténtalo de nuevo", request.getDescription(false)));
+    }
+
+    /** Ordenar por un campo que no existe es un error de la petición. */
+    @ExceptionHandler({PropertyReferenceException.class, InvalidDataAccessApiUsageException.class})
+    public ResponseEntity<ApiError> handleInvalidSort(RuntimeException ex, WebRequest request) {
+        for (Throwable cause = ex; cause != null; cause = cause.getCause()) {
+            if (cause instanceof PropertyReferenceException || cause instanceof UnknownPathException) {
+                return buildResponseEntity(new ApiError(HttpStatus.BAD_REQUEST, "Campo de orden no válido", request.getDescription(false)));
+            }
+        }
         return unexpected(ex, request);
     }
 

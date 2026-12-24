@@ -19,4 +19,5 @@ public class InventoryResponseDto {
     private BigDecimal quantity;  // Cantidad disponible
     private InventoryType type;  // Tipo de objeto de inventario: 'BEVERAGE', 'INGREDIENT', 'DISPOSABLE'
     private UnitOfMeasure unitOfMeasure;  // Unidad de medida (kg, litro, unidad)
+    private BigDecimal minStock;  // Avisar al llegar a esta cantidad
 }

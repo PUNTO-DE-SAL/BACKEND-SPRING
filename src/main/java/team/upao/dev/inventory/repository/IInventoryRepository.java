@@ -2,7 +2,9 @@ package team.upao.dev.inventory.repository;
 
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
+import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
@@ -47,6 +49,19 @@ public interface IInventoryRepository extends JpaRepository<InventoryModel, Long
     // NUEVOS: Para validación de stock
     @Query("SELECT i FROM InventoryModel i WHERE i.quantity <= 0 AND i.type = 'INGREDIENT'")
     Page<InventoryModel> findOutOfStockItems(Pageable pageable);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT i FROM InventoryModel i WHERE i.id = :id")
+    Optional<InventoryModel> findByIdForUpdate(@Param("id") Long id);
+
+    /** Lo que llegó a su mínimo o se agotó, primero lo agotado. Omite las bebidas que ya no se venden. */
+    @Query("""
+            SELECT i FROM InventoryModel i
+            WHERE i.quantity <= i.minStock
+              AND NOT EXISTS (SELECT p FROM ProductModel p WHERE p.inventoryItem = i AND p.active = false)
+            ORDER BY CASE WHEN i.quantity <= 0 THEN 0 ELSE 1 END, i.name
+            """)
+    List<InventoryModel> findLowStock();
 
     //BLOQUE DE MODIFICACIONES
     @Modifying(clearAutomatically = true)
