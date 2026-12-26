@@ -100,6 +100,25 @@ class SalesFlowTest extends PostgresTest {
         openShift();
     }
 
+    // ── Velocidad de la pantalla de pedidos ──────────────────────────
+
+    @Test
+    void productImagesKeepTheirUrlSoTheBrowserCanReuseThem() throws Exception {
+        String url = call("GET", "/products/1", null, mesero).body().at("/imageUrl").asString();
+        Thread.sleep(1100); // La firma de S3 lleva la hora en segundos
+        assertTrue(url.contains("X-Amz-Expires=86400"), url);
+        assertEquals(url, call("GET", "/products/1", null, mesero).body().at("/imageUrl").asString());
+    }
+
+    @Test
+    void browsersRememberCorsPermission(@Value("${app.cors.allowed-origins}") List<String> origins) throws Exception {
+        var request = HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/api/products"))
+                .header("Origin", origins.getFirst()).header("Access-Control-Request-Method", "GET")
+                .method("OPTIONS", HttpRequest.BodyPublishers.noBody()).build();
+        var response = http.send(request, HttpResponse.BodyHandlers.discarding());
+        assertEquals("7200", response.headers().firstValue("Access-Control-Max-Age").orElse(null));
+    }
+
     // ── Sesión y permisos ────────────────────────────────────────────
 
     @Test

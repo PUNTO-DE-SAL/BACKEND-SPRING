@@ -9,7 +9,10 @@ import team.upao.dev.products.dto.ProductResponseDto;
 import team.upao.dev.products.model.ProductModel;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 @Component
 @RequiredArgsConstructor
@@ -23,15 +26,22 @@ public class ProductMapper {
 
     private final S3Service s3Service;
 
+    private record SignedImage(String url, Instant renewAt) {}
+
+    private final Map<String, SignedImage> signedImages = new ConcurrentHashMap<>();
+
     /**
-     * Genera URL presignada de S3 para la imagen de un producto (válida por 1
-     * hora).
+     * URL presignada de S3 para la imagen de un producto. Se repite durante 12 horas: si cambiara
+     * en cada respuesta, el navegador volvería a descargar la foto. Siempre le quedan al menos otras 12.
      */
     private String buildImageUrl(ProductModel product) {
         try {
             String productKey = getProductImageKey(product);
-            // Generar URL presignada válida por 1 hora
-            return s3Service.generatePresignedUrl(bucketName, productKey, Duration.ofHours(1));
+            Instant now = Instant.now();
+            return signedImages.compute(productKey, (key, current) ->
+                    current != null && now.isBefore(current.renewAt()) ? current : new SignedImage(
+                            s3Service.generatePresignedUrl(bucketName, key, Duration.ofHours(24)),
+                            now.plus(Duration.ofHours(12)))).url();
         } catch (Exception e) {
             // En caso de error, retornar URL directa como fallback
             String slug = slugify(product.getName());
