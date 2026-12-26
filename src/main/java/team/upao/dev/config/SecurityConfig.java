@@ -24,6 +24,7 @@ import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 import team.upao.dev.auth.repository.ITokenRepository;
 import team.upao.dev.filter.JwtAuthenticationFilter;
 
+import java.time.Duration;
 import java.util.List;
 
 @Configuration
@@ -108,6 +109,8 @@ public class SecurityConfig {
                 "Access-Control-Request-Headers",
                 "Access-Control-Request-Method"
         ));
+        // Sin esto el navegador repite el permiso (OPTIONS) cada 5 segundos y cada petición tarda el doble
+        configuration.setMaxAge(Duration.ofHours(2));
         UrlBasedCorsConfigurationSource source= new UrlBasedCorsConfigurationSource();
         source.registerCorsConfiguration("/**",configuration);
         return source;
