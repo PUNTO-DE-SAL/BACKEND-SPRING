@@ -42,6 +42,7 @@ public class CustomerMapper {
                 .phone(customerModel.getPhone())
                 .documentType(customerModel.getDocumentType())
                 .documentNumber(customerModel.getDocumentNumber())
+                .documentVerified(customerModel.isDocumentVerified())
                 .departament(customerModel.getDepartament())
                 .province(customerModel.getProvince())
                 .district(customerModel.getDistrict())

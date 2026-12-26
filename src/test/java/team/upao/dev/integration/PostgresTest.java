@@ -7,6 +7,7 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import team.upao.dev.integrations.culqi.client.CulqiProvider;
+import team.upao.dev.integrations.factiliza.client.FactilizaClient;
 
 import java.util.TimeZone;
 
@@ -31,6 +32,8 @@ import java.util.TimeZone;
 abstract class PostgresTest {
     @MockitoBean
     protected CulqiProvider culqiProvider;
+    @MockitoBean
+    protected FactilizaClient factilizaClient;
     /** Nubefact simulado por HTTP: así se comprueba también el JSON que se le envía. */
     protected static final MockWebServer NUBEFACT = new MockWebServer();
 

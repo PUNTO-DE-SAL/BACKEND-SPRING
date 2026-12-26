@@ -31,6 +31,10 @@ public class CustomerModel extends PersonModel {
     @Column(nullable = true, length = 20)
     private String documentNumber;
 
+    /** El documento se consultó en RENIEC o SUNAT; sin eso no se usa en pagos ni comprobantes. */
+    @Column(nullable = false)
+    private boolean documentVerified;
+
     @Column(nullable = true)
     private String departament;
 

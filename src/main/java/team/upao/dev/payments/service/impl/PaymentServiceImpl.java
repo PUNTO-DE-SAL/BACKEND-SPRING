@@ -87,6 +87,10 @@ public class PaymentServiceImpl implements PaymentService {
         payment.setDescription(describe(request, order));
         payment.setOrder(order);
         payment.setCustomer(findCustomer(request.getCustomerId(), order));
+        // El de la separación viene solo con su nombre: su documento se exige recién en el comprobante
+        if (request.getCustomerId() != null && payment.getCustomer() != null) {
+            customerService.requireVerifiedDocument(payment.getCustomer());
+        }
         payment.setPaymentType(request.getPaymentType());
         payment.setState(PAID);
         payment.setTotalFee(null);

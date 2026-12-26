@@ -15,4 +15,7 @@ public interface CustomerService extends BaseService<CustomerRequestRequestDto, 
     List<CustomerResponseDto> findByDocument(String document);
     List<CustomerResponseDto> search(String text);
     CustomerModel findModelById(Long id);
+
+    /** En pagos y comprobantes, un DNI o RUC solo vale si se consultó. Un cliente sin documento es válido. */
+    void requireVerifiedDocument(CustomerModel customer);
 }

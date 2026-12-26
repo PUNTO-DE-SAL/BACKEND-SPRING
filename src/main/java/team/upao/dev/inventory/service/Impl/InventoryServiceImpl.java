@@ -425,7 +425,7 @@ public class InventoryServiceImpl implements InventoryService {
             
             boolean hasStock = inventory.getQuantity().compareTo(quantityInInventoryUnit) >= 0;
             
-            log.debug("✅ Verificación: {} → Stock: {} {}", 
+            log.debug("Verificación: {} → Stock: {} {}", 
                 hasStock ? "Suficiente" : "Insuficiente",
                 inventory.getQuantity(), inventory.getUnitOfMeasure().getSymbol());
             

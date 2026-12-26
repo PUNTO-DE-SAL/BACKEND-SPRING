@@ -14,6 +14,7 @@ public class CustomerResponseDto {
     private String phone;
     private String documentNumber;
     private DocumentType documentType;
+    private boolean documentVerified;
     private String email;
     private String departament;
     private String province;
