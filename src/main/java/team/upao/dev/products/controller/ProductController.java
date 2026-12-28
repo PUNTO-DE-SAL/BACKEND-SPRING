@@ -12,10 +12,12 @@ import team.upao.dev.common.service.BaseService;
 import team.upao.dev.products.dto.ProductRequestDto;
 import team.upao.dev.products.dto.ProductResponseDto;
 import team.upao.dev.products.service.ProductService;
+import team.upao.dev.products.service.SoldOutService;
 
 import java.io.IOException;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 @PreAuthorize("hasAnyRole('MESERO','CAJERO','COCINERO','GERENTE','ADMINISTRADOR')")
 @RestController
@@ -23,6 +25,7 @@ import java.util.Map;
 @RequiredArgsConstructor
 public class ProductController extends BaseController<ProductRequestDto, ProductResponseDto, Long> {
     private final ProductService productService;
+    private final SoldOutService soldOutService;
 
     @Override
     protected BaseService<ProductRequestDto, ProductResponseDto, Long> getService() {
@@ -32,6 +35,12 @@ public class ProductController extends BaseController<ProductRequestDto, Product
     @PostMapping("/find-by-ids")
     public ResponseEntity<List<ProductResponseDto>> findByIds(@RequestBody List<Long> ids) {
         return ResponseEntity.ok(productService.findByIds(ids));
+    }
+
+    /** Ids de los productos agotados en este momento. */
+    @GetMapping("/sold-out")
+    public ResponseEntity<Set<Long>> findSoldOut() {
+        return ResponseEntity.ok(soldOutService.findProductIds());
     }
 
     @GetMapping("/name/{name}")

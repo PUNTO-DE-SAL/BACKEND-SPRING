@@ -17,6 +17,13 @@ List<ProductInventoryModel> findByProductId(Long productId);
 /** Lo que se descuenta al vender: nada si el producto está marcado sin receta, aunque la conserve. */
 @Query("SELECT pi FROM ProductInventoryModel pi WHERE pi.product.id = :productId AND pi.product.withoutRecipe = false")
 List<ProductInventoryModel> findDeductibleByProductId(@Param("productId") Long productId);
+
+/** Lo que descuenta cada producto en venta, con su stock. */
+@Query("""
+        SELECT pi FROM ProductInventoryModel pi JOIN FETCH pi.inventory JOIN FETCH pi.product p
+        WHERE p.active = true AND p.withoutRecipe = false
+        """)
+List<ProductInventoryModel> findAllDeductible();
 boolean existsByInventoryId(Long inventoryId);
 boolean existsByProductIdAndInventoryId(Long productId, Long inventoryId);
 //Se supone q hace un join con la tabla product para conseguir su nombre
