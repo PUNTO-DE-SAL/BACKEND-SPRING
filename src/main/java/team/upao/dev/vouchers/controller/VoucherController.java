@@ -34,7 +34,7 @@ public class VoucherController {
         return ResponseEntity.ok(voucherService.findUnresolved());
     }
 
-    /** Todo el personal ve el desglose del IGV en los pedidos. */
+    /** Todo el personal: el cobro necesita saber si se puede emitir. */
     @GetMapping("/settings")
     @PreAuthorize("isAuthenticated()")
     public ResponseEntity<BillingSettingsDto> settings() {
