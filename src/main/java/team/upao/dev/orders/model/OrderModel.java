@@ -104,6 +104,9 @@ public class OrderModel {
 
     private Instant paidAt;
 
+    /** Última vez que volvió a cocina por platos agregados: su turno cuenta desde entonces. */
+    private Instant returnedToKitchenAt;
+
     @Column(length = 200)
     private String cancelReason;
 

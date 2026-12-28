@@ -294,6 +294,19 @@ class SalesFlowTest extends PostgresTest {
     }
 
     @Test
+    void anOrderKeepsItsTurnUnlessItReturnsToTheKitchen() throws Exception {
+        String id = createOrder(1, item(SEGUNDO, 1));
+        assertTrue(update(id, item(SEGUNDO, 2)).body().get("returnedToKitchenAt").isNull());
+        advance(id, "PREPARING");
+        assertTrue(update(id, item(SEGUNDO, 3)).body().get("returnedToKitchenAt").isNull());
+
+        status(id, "READY", cocinero);
+        JsonNode returned = update(id, item(SEGUNDO, 4)).body();
+        assertEquals("PENDING", returned.get("orderStatus").asString());
+        assertTrue(returned.get("returnedToKitchenAt").asString().compareTo(returned.get("createdAt").asString()) > 0);
+    }
+
+    @Test
     void addingItemsSendsOnlyTheNewOnesBackToTheKitchen() throws Exception {
         String id = createOrder(1, item(SEGUNDO, 1));
         advance(id, "DELIVERED");

@@ -39,6 +39,7 @@ public class OrderResponseDto {
     private Instant createdAt;
     private Instant updatedAt;
     private Instant paidAt;
+    private Instant returnedToKitchenAt;
 
     private String cancelReason;
     private String cancelledBy;

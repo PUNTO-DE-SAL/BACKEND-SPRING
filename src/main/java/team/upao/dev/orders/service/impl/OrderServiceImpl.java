@@ -528,7 +528,12 @@ public class OrderServiceImpl implements OrderService {
 
         String comment = order.getComment() == null ? "" : order.getComment();
         boolean linesChanged = !newQuantities.equals(previousQuantities);
-        if (linesChanged) orderModel.setOrderStatus(statusAfterEdit(orderModel));
+        if (linesChanged) {
+            OrderStatus next = statusAfterEdit(orderModel);
+            // Si aún se preparaba conserva su turno: lo primero que pidió sigue esperando
+            if (next == OrderStatus.PENDING && currentStatus != OrderStatus.PENDING) orderModel.setReturnedToKitchenAt(Instant.now());
+            orderModel.setOrderStatus(next);
+        }
         if (linesChanged || renamed || !comment.equals(orderModel.getComment())) orderModel.setRevision(orderModel.getRevision() + 1);
         orderModel.setComment(comment);
 
