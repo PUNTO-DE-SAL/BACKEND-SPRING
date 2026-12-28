@@ -23,6 +23,7 @@ public interface IInventoryRepository extends JpaRepository<InventoryModel, Long
     // Buscar por una cadena específica dentro del nombre (ej: todos aquellos que contengan la palabra "aceite")
     Optional<List<InventoryModel>> findByNameContainingIgnoreCase(String name);
     boolean existsByName(String name);
+    boolean existsByNameIgnoreCaseAndIdNot(String name, Long id);
     
     Page<InventoryModel> findAll(Pageable pageable);
 

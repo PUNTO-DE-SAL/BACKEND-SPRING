@@ -214,6 +214,16 @@ public class ProductServiceImpl implements ProductService {
         }
     }
 
+    /** El stock lleva el nombre de su producto: con el anterior, ese nombre quedaría ocupado y los avisos saldrían con él. */
+    private void renameStock(ProductModel product) {
+        InventoryModel stock = product.getInventoryItem();
+        if (stock == null || stock.getName().equals(product.getName())) return;
+        if (inventoryRepository.existsByNameIgnoreCaseAndIdNot(product.getName(), stock.getId())) {
+            throw new DuplicateResourceException("Ya existe " + product.getName() + " en el inventario");
+        }
+        inventoryService.update(stock.getId(), InventoryUpdateDto.builder().name(product.getName()).build());
+    }
+
     private ProductResponseDto restore(Long id, ProductRequestDto product) {
         log.info("Se recupera el producto eliminado {}", id);
         product.setActive(true);
@@ -252,7 +262,8 @@ public class ProductServiceImpl implements ProductService {
     @Transactional
     public ProductResponseDto update(Long id, ProductRequestDto product) {
         ProductModel productExisting = findModelById(id);
-        if (!productExisting.getName().equalsIgnoreCase(product.getName().trim())) requireFreeName(product.getName().trim(), id);
+        product.setName(product.getName().trim());
+        if (!productExisting.getName().equalsIgnoreCase(product.getName())) requireFreeName(product.getName(), id);
         publishChange("PRODUCT_CHANGED", productExisting);
         
         // Detectar cambio de categoría
@@ -298,12 +309,12 @@ public class ProductServiceImpl implements ProductService {
             if (wasBeverageOrDisposable && willBePlato) {
                 // De bebida/descartable a plato: eliminar inventario asociado
                 log.info("Changing from beverage/disposable to dish - removing inventory association");
+                Long ownStockId = productExisting.getInventoryItem() != null ? productExisting.getInventoryItem().getId() : null;
                 // Limpiar el vínculo directo inventory_id del producto
                 productExisting.setInventoryItem(null);
                 for (ProductInventoryResponseDto existing : existingRecipeList) {
                     productInventoryService.deleteProductInventory(existing.getId());
-                    if (existing.getInventoryName() != null &&
-                        existing.getInventoryName().equalsIgnoreCase(productExisting.getName())) {
+                    if (existing.getInventoryId().equals(ownStockId)) {
                         try {
                             inventoryService.delete(existing.getInventoryId());
                             log.info("Deleted inventory {} for product {}", existing.getInventoryId(), id);
@@ -359,6 +370,8 @@ public class ProductServiceImpl implements ProductService {
                 }
             }
         }
+
+        if (willBeBeverageOrDisposable) renameStock(productExisting);
 
         // Update Recipe (solo para platos)
         if (product.getRecipe() != null && !willBeBeverageOrDisposable) {

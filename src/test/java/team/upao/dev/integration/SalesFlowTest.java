@@ -1528,6 +1528,33 @@ class SalesFlowTest extends PostgresTest {
     }
 
     @Test
+    void renamingADrinkRenamesItsStockAndFreesTheOldName() throws Exception {
+        long drinks = db.queryForObject("SELECT product_type_id FROM product WHERE id = ?", Long.class, BEBIDA);
+        long dishes = db.queryForObject("SELECT product_type_id FROM product WHERE id = ?", Long.class, SEGUNDO);
+        String name = "Maracuyá " + UUID.randomUUID(), renamed = "Jugo " + UUID.randomUUID();
+        String body = "{\"name\":\"%s\",\"description\":\"\",\"price\":4,\"productTypeId\":%d,\"initialQuantity\":5}";
+        long id = call("POST", "/products", body.formatted(name, drinks), admin).body().get("id").asLong();
+        long stock = db.queryForObject("SELECT inventory_id FROM product WHERE id = ?", Long.class, id);
+
+        Response updated = call("PUT", "/products/" + id, body.formatted("  " + renamed + " ", drinks), admin);
+        assertEquals(200, updated.status(), updated.text());
+        assertEquals(renamed, updated.body().get("name").asString());
+        assertEquals(renamed, db.queryForObject("SELECT name FROM inventory WHERE id = ?", String.class, stock));
+        assertEquals(5.0, quantity(stock));
+
+        Response reused = call("POST", "/products", body.formatted(name, drinks), admin);
+        assertEquals(200, reused.status(), reused.text());
+
+        String ingredient = db.queryForObject("SELECT name FROM inventory WHERE type = 'INGREDIENT' LIMIT 1", String.class);
+        assertEquals(409, call("PUT", "/products/" + id, body.formatted(ingredient, drinks), admin).status());
+        assertEquals(renamed, db.queryForObject("SELECT name FROM product WHERE id = ?", String.class, id));
+
+        // Al pasar a plato con otro nombre, su stock no queda suelto
+        assertEquals(200, call("PUT", "/products/" + id, body.formatted(renamed + " 2", dishes), admin).status());
+        assertEquals(0, db.queryForObject("SELECT COUNT(*) FROM inventory WHERE id = ?", Integer.class, stock));
+    }
+
+    @Test
     void editingStockKeepsTheSalesMadeMeanwhile() throws Exception {
         long drink = db.queryForObject("SELECT inventory_id FROM product_inventory WHERE product_id = ?", Long.class, BEBIDA);
         db.update("UPDATE inventory SET quantity = 10 WHERE id = ?", drink);
