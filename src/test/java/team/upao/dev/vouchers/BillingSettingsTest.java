@@ -23,6 +23,14 @@ class BillingSettingsTest {
     }
 
     @Test
+    void chargesNoIgvUnlessConfigured() {
+        for (String igv : new String[]{"", "NRUS", "EXONERADO", "INAFECTO"}) {
+            assertEquals(0, settings(false, igv, "", "", "", "").igvRate().signum(), igv);
+        }
+        assertEquals(new BigDecimal("18.00"), settings(false, "GENERAL", "", "", "", "").igvRate());
+    }
+
+    @Test
     void staysOffUntilEverythingIsConfigured() {
         assertTrue(settings(true, "general", "bbb1", "FFF1", "", "https://x").isEnabled());
         assertFalse(settings(false, "GENERAL", "BBB1", "FFF1", "1", "https://x").isEnabled());
