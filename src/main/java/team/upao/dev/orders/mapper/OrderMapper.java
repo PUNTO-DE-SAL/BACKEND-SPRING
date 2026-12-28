@@ -46,6 +46,7 @@ public class OrderMapper {
                 .createdAt(order.getCreatedAt())
                 .updatedAt(order.getUpdatedAt())
                 .paidAt(order.getPaidAt())
+                .returnedToKitchenAt(order.getReturnedToKitchenAt())
                 .cancelReason(order.getCancelReason())
                 .cancelledBy(order.getCancelledBy())
                 .cancelledAt(order.getCancelledAt())
