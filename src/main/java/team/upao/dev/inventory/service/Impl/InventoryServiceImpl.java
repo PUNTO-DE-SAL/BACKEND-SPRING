@@ -16,6 +16,7 @@ import team.upao.dev.common.dto.PaginationRequestDto;
 import team.upao.dev.common.dto.PaginationResponseDto;
 import team.upao.dev.common.utils.AfterCommit;
 import team.upao.dev.common.utils.PaginationUtils;
+import team.upao.dev.websocket.SoldOutNotifier;
 import team.upao.dev.websocket.dto.WsStockEvent;
 import team.upao.dev.exceptions.ResourceNotFoundException;
 import team.upao.dev.inventory.dto.InventoryFilterDto;
@@ -43,6 +44,7 @@ public class InventoryServiceImpl implements InventoryService {
     private final InventoryValidationService validationService;
     private final InventoryConversionService conversionService;
     private final SimpMessagingTemplate messagingTemplate;
+    private final SoldOutNotifier soldOutNotifier;
 
     @Override
     @Transactional
@@ -286,6 +288,7 @@ public class InventoryServiceImpl implements InventoryService {
         }
         
         InventoryModel updated = inventoryRepository.save(existing);
+        soldOutNotifier.changed();
         
         log.info("Inventario actualizado: {}", id);
         return inventoryMapper.toDto(updated);

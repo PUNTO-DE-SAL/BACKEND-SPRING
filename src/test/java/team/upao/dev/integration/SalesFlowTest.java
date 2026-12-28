@@ -1562,6 +1562,61 @@ class SalesFlowTest extends PostgresTest {
         createOrder(8, item(SEGUNDO, 9));
     }
 
+    private List<Long> soldOut() throws Exception {
+        List<Long> ids = new ArrayList<>();
+        call("GET", "/products/sold-out", null, mesero).body().forEach(id -> ids.add(id.asLong()));
+        return ids;
+    }
+
+    @Test
+    void soldOutProductsAreTheOnesAnOrderWouldReject() throws Exception {
+        assertEquals(List.of(), soldOut());
+
+        // Bebida: justo una unidad alcanza; al venderla se agota y al cancelar vuelve
+        long drink = db.queryForObject("SELECT inventory_id FROM product_inventory WHERE product_id = ?", Long.class, BEBIDA);
+        db.update("UPDATE inventory SET quantity = 1 WHERE id = ?", drink);
+        assertEquals(List.of(), soldOut());
+        String last = createOrder(1, item(BEBIDA, 1));
+        assertEquals(List.of((long) BEBIDA), soldOut());
+        assertEquals(200, cancel(last, cajero).status());
+        assertEquals(List.of(), soldOut());
+
+        // Plato: con un insumo por debajo de lo que pide la receta, aunque no esté en cero
+        long ingredient = db.queryForObject("SELECT MIN(inventory_id) FROM product_inventory WHERE product_id = ?", Long.class, SEGUNDO);
+        db.update("UPDATE inventory SET quantity = 0.000001 WHERE id = ?", ingredient);
+        List<Long> listed = soldOut();
+        assertTrue(listed.contains((long) SEGUNDO));
+        for (long id : db.queryForList("SELECT id FROM product WHERE active AND available ORDER BY id", Long.class)) {
+            Response order = call("POST", "/orders/create", order(2, item((int) id, 1)), mesero);
+            assertEquals(listed.contains(id), order.status() == 400, id + ": " + order.text());
+            if (order.status() < 300) cancel(order.body().get("id").asString(), cajero);
+        }
+
+        // Sin receta no depende de insumos, pero sí de las porciones del día
+        try {
+            db.update("UPDATE product SET without_recipe = true WHERE id = ?", SEGUNDO);
+            assertFalse(soldOut().contains((long) SEGUNDO));
+            String portions = "[{\"productId\":6,\"estimatedPortions\":%d}]";
+            call("POST", "/menu-diario/bulk", portions.formatted(1), admin);
+            createOrder(3, item(SEGUNDO, 1));
+            assertTrue(soldOut().contains((long) SEGUNDO));
+
+            BlockingQueue<String> events = new ArrayBlockingQueue<>(10);
+            StompSession listener = connect(mesero);
+            subscribe(listener, "/topic/products", events);
+            call("POST", "/menu-diario/bulk", portions.formatted(2), admin);
+            String event = events.poll(5, TimeUnit.SECONDS);
+            assertNotNull(event);
+            assertTrue(event.contains("SOLD_OUT_CHANGED"), event);
+            assertFalse(soldOut().contains((long) SEGUNDO));
+            assertEquals(200, call("PUT", "/inventory/" + ingredient, "{\"quantity\":100}", admin).status());
+            assertNotNull(events.poll(5, TimeUnit.SECONDS), "reponer un insumo también avisa");
+            listener.disconnect();
+        } finally {
+            db.update("UPDATE product SET without_recipe = false WHERE id = ?", SEGUNDO);
+        }
+    }
+
     @Test
     void cancellingReturnsWhatWasUsedEvenIfTheRecipeChanged() throws Exception {
         List<java.util.Map<String, Object>> recipe = db.queryForList("SELECT id, quantity FROM product_inventory WHERE product_id = ?", SEGUNDO);
