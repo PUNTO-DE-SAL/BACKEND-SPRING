@@ -72,6 +72,11 @@ public class OrderModel {
     /** A nombre de quién está un pedido sin mesa. */
     private String customerName;
 
+    /** Sin mesa ni separación: se prepara y se cobra como cualquier otro. */
+    public boolean isTakeaway() {
+        return table == null && separacion == null;
+    }
+
     /** Aumenta cada vez que se editan sus productos o su comentario. */
     @Builder.Default
     @Column(nullable = false)

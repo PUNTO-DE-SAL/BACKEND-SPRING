@@ -147,14 +147,8 @@ public class OrderServiceImpl implements OrderService {
     @Override
     @Transactional
     public OrderResponseDto create(OrderRequestDto order) {
-        TableModel table = tableService.findByIdForUpdate(order.getTableId());
-        if (!table.getIsActive()) {
-            throw new IllegalStateException("La mesa " + table.getNumber() + " ya no está en uso: elige otra");
-        }
-        if (orderRepository.existsByTableIdAndOrderStatusIn(table.getId(), OrderStatus.OPEN)) {
-            throw new IllegalStateException("La mesa " + table.getNumber()
-                    + " ya tiene un pedido abierto: agrega los productos a ese pedido o cóbralo antes");
-        }
+        TableModel table = order.getTableId() == null ? null : requireFreeTable(order.getTableId());
+        String takeawayName = table == null ? requireTakeawayName(order.getCustomerName(), null) : null;
 
         // Validar stock ANTES de crear la orden
         validateStockForOrder(order.getProductOrders());
@@ -164,6 +158,8 @@ public class OrderServiceImpl implements OrderService {
 
         OrderModel orderModel = orderMapper.toModel(order);
         orderModel.setTable(table);
+        orderModel.setCustomerName(takeawayName);
+        if (orderModel.getComment() == null) orderModel.setComment("");
 
         List<ProductOrderModel> productOrderModel = order
                 .getProductOrders()
@@ -195,7 +191,7 @@ public class OrderServiceImpl implements OrderService {
 
         productOrderModel.forEach(productOrder -> productOrder.setOrder(orderModel));
 
-        this.tableService.changeStatus(table.getId(), TableStatus.OCCUPIED);
+        if (table != null) tableService.changeStatus(table.getId(), TableStatus.OCCUPIED);
 
         double totalPrice = this.calculateOrderPrice(orderModel.getProductOrders());
 
@@ -211,9 +207,34 @@ public class OrderServiceImpl implements OrderService {
 
         // Notificar en tiempo real
         publishOrderEvent("ORDER_CREATED", saved);
-        publishTableEvent(saved.getTable(), TableStatus.OCCUPIED);
+        if (table != null) publishTableEvent(table, TableStatus.OCCUPIED);
 
         return orderMapper.toDto(saved);
+    }
+
+    private TableModel requireFreeTable(Long tableId) {
+        TableModel table = tableService.findByIdForUpdate(tableId);
+        if (!table.getIsActive()) {
+            throw new IllegalStateException("La mesa " + table.getNumber() + " ya no está en uso: elige otra");
+        }
+        if (orderRepository.existsByTableIdAndOrderStatusIn(table.getId(), OrderStatus.OPEN)) {
+            throw new IllegalStateException("La mesa " + table.getNumber()
+                    + " ya tiene un pedido abierto: agrega los productos a ese pedido o cóbralo antes");
+        }
+        return table;
+    }
+
+    /** Un solo pedido abierto por nombre: así no se confunden al entregar ni se repite uno reenviado. */
+    private String requireTakeawayName(String value, UUID ownId) {
+        String name = value == null ? "" : value.strip();
+        if (name.isEmpty()) {
+            throw new IllegalArgumentException("Elige una mesa o indica a nombre de quién es el pedido para llevar");
+        }
+        if (orderRepository.findTakeawayIds(name, OrderStatus.OPEN).stream().anyMatch(id -> !id.equals(ownId))) {
+            throw new IllegalStateException("Ya hay un pedido para llevar abierto a nombre de " + name
+                    + ": agrega los productos a ese pedido o usa otro nombre");
+        }
+        return name;
     }
 
     @Override
@@ -333,9 +354,9 @@ public class OrderServiceImpl implements OrderService {
     @Override
     @Transactional(readOnly = true)
     public PaginationResponseDto<OrderResponseDto> findAll(PaginationRequestDto requestDto, List<OrderStatus> statuses,
-                                                           String tableNumber, LocalDate from, LocalDate to) {
+                                                           String tableNumber, boolean takeaway, LocalDate from, LocalDate to) {
         final List<OrderStatus> included = statuses == null || statuses.isEmpty() ? List.of(OrderStatus.values()) : statuses;
-        return toPage(orderRepository.search(included, tableNumber.trim(),
+        return toPage(orderRepository.search(included, tableNumber.trim(), takeaway,
                 BusinessTime.filterStart(from), BusinessTime.filterEnd(to), PaginationUtils.getPageable(requestDto)));
     }
 
@@ -443,6 +464,10 @@ public class OrderServiceImpl implements OrderService {
                     + "Ábrelo de nuevo: revisa cómo quedó y repite tu cambio");
         }
 
+        boolean renamed = orderModel.isTakeaway() && order.getCustomerName() != null
+                && !order.getCustomerName().strip().equals(orderModel.getCustomerName());
+        if (renamed) orderModel.setCustomerName(requireTakeawayName(order.getCustomerName(), id));
+
         Map<Long, Integer> previousQuantities = quantitiesByProduct(orderModel);
 
         // Si un producto viene repetido, se suman sus cantidades
@@ -504,7 +529,7 @@ public class OrderServiceImpl implements OrderService {
         String comment = order.getComment() == null ? "" : order.getComment();
         boolean linesChanged = !newQuantities.equals(previousQuantities);
         if (linesChanged) orderModel.setOrderStatus(statusAfterEdit(orderModel));
-        if (linesChanged || !comment.equals(orderModel.getComment())) orderModel.setRevision(orderModel.getRevision() + 1);
+        if (linesChanged || renamed || !comment.equals(orderModel.getComment())) orderModel.setRevision(orderModel.getRevision() + 1);
         orderModel.setComment(comment);
 
         // Ajustar inventario según las diferencias
@@ -698,6 +723,7 @@ public class OrderServiceImpl implements OrderService {
                         + " ya atiende otro pedido: ciérralo antes de eliminar este pago");
             }
         }
+        if (order.isTakeaway() && order.getCustomerName() != null) requireTakeawayName(order.getCustomerName(), order.getId());
         order.setPaid(false);
         order.setPaidAt(null);
         order.setOrderStatus(OrderStatus.DELIVERED);
@@ -752,6 +778,7 @@ public class OrderServiceImpl implements OrderService {
                     .tableId(order.getTable() != null ? order.getTable().getId().intValue() : null)
                     .tableNumber(order.getTable() != null ? order.getTable().getNumber() : null)
                     .customerName(order.getCustomerName())
+                    .separacionId(order.getSeparacion() != null ? order.getSeparacion().getId() : null)
                     .orderStatus(order.getOrderStatus() != null ? order.getOrderStatus().name() : null)
                     .build();
             // Tras el commit: quien reciba el aviso ya puede leer los datos nuevos

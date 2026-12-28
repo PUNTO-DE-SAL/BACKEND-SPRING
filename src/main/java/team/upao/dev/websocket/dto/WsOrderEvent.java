@@ -26,6 +26,8 @@ public class WsOrderEvent {
     private String tableNumber;
     /** A nombre de quién está, si no tiene mesa */
     private String customerName;
+    /** Separación que cobra; sin ella ni mesa, el pedido es para llevar */
+    private Long separacionId;
     private String orderStatus;
 
     @Builder.Default

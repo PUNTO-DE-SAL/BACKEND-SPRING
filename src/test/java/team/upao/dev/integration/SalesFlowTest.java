@@ -354,6 +354,68 @@ class SalesFlowTest extends PostgresTest {
         createOrder(1, item(SEGUNDO, 1));
     }
 
+    private static String takeaway(String name, String... items) {
+        return order(1, items).replace("\"tableId\":1", "\"customerName\":\"" + name + "\"");
+    }
+
+    @Test
+    void aTakeawayOrderGoesThroughTheKitchenAndIsCharged() throws Exception {
+        double initial = stock();
+        assertEquals(400, call("POST", "/orders/create", takeaway("  ", item(SEGUNDO, 1)), mesero).status(), "falta el nombre");
+        assertEquals(400, call("POST", "/orders/create", takeaway("a".repeat(101), item(SEGUNDO, 1)), mesero).status());
+
+        Response created = call("POST", "/orders/create", takeaway(" Rosa ", item(ENTRADA, 2), item(SEGUNDO, 1)), mesero);
+        assertEquals(201, created.status(), created.text());
+        String id = created.body().get("id").asString();
+        assertEquals("PENDING", created.body().get("orderStatus").asString());
+        assertEquals("Rosa", created.body().get("customerName").asString());
+        assertTrue(created.body().get("tableId").isNull() && created.body().get("separacionId").isNull());
+        assertEquals(15.0, created.body().get("totalPrice").asDouble(), "una entrada incluida");
+        assertTrue(stock() < initial);
+
+        String table = createOrder(1, item(SEGUNDO, 1));
+        assertEquals(Set.of(id), foundOrders("&takeaway=true"));
+        assertEquals(Set.of(id, table), foundOrders(""));
+
+        Response renamed = call("PUT", "/orders/" + id, takeaway("Rosa Paz", item(ENTRADA, 2), item(SEGUNDO, 2)), mesero);
+        assertEquals(200, renamed.status(), renamed.text());
+        assertEquals("Rosa Paz", renamed.body().get("customerName").asString());
+        assertEquals(1, renamed.body().get("revision").asInt());
+
+        advance(id, "DELIVERED");
+        assertEquals(201, payCash(id).status());
+        assertEquals("PAID", orderStatus(id));
+        assertEquals(1, call("GET", "/payments?q=rosa", null, cajero).body().get("content").size());
+        assertEquals(Set.of(), foundOrders("&takeaway=true&status=PENDING,PREPARING,READY,DELIVERED"));
+    }
+
+    @Test
+    void aNameHasOnlyOneOpenTakeawayOrder() throws Exception {
+        List<Callable<Integer>> calls = java.util.Collections.nCopies(4,
+                () -> call("POST", "/orders/create", takeaway("Ana", item(SEGUNDO, 1)), mesero).status());
+        List<Integer> statuses = new ArrayList<>();
+        try (var pool = Executors.newFixedThreadPool(4)) {
+            for (var result : pool.invokeAll(calls)) statuses.add(result.get());
+        }
+        statuses.sort(null);
+        assertEquals(List.of(201, 409, 409, 409), statuses);
+
+        String first = db.queryForObject("SELECT id FROM orders", String.class);
+        assertEquals(409, call("POST", "/orders/create", takeaway("ANA", item(SEGUNDO, 1)), mesero).status());
+        String luis = call("POST", "/orders/create", takeaway("Luis", item(SEGUNDO, 1)), mesero).body().get("id").asString();
+        assertEquals(409, call("PUT", "/orders/" + luis, takeaway("ana", item(SEGUNDO, 1)), mesero).status());
+
+        advance(first, "DELIVERED");
+        payCash(first);
+        double before = stock();
+        String second = call("POST", "/orders/create", takeaway("Ana", item(SEGUNDO, 1)), mesero).body().get("id").asString();
+        assertEquals(409, call("DELETE", "/payments/" + paymentOf(first), null, admin).status(), "ese nombre ya tiene otro abierto");
+        assertEquals(200, cancel(second, cajero).status());
+        assertEquals(before, stock(), 0.001, "cancelar devuelve los insumos");
+        assertEquals(200, call("DELETE", "/payments/" + paymentOf(first), null, admin).status());
+        assertEquals("DELIVERED", orderStatus(first));
+    }
+
     @Test
     void deletingAPaymentLeavesTheOrderToBeChargedAgain() throws Exception {
         String id = createOrder(1, item(SEGUNDO, 1));

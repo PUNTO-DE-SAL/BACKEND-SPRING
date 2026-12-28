@@ -22,7 +22,7 @@ public class OrderResponseDto {
 
     private Boolean paid;
 
-    /** Sin mesa en los pedidos que cobran una separación. */
+    /** Sin mesa en los pedidos para llevar y en los que cobran una separación. */
     private Long tableId;
 
     private String tableNumber;
