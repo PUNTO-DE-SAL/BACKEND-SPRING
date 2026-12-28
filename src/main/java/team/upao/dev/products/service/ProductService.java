@@ -35,6 +35,9 @@ public interface ProductService extends BaseService<ProductRequestDto, ProductRe
 
     void updateAvailableById(Long id, Boolean available);
 
+    /** Guarda la foto en S3 y reemplaza la anterior del producto. */
+    ProductResponseDto updateImage(Long id, byte[] image);
+
     /**
      * Busca imágenes en S3 bajo el prefijo "products/", actualiza imageUrl en DB.
      */

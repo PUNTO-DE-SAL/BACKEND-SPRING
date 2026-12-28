@@ -32,6 +32,15 @@ import team.upao.dev.vouchers.enums.IgvPlan;
 import team.upao.dev.vouchers.enums.VoucherType;
 import team.upao.dev.vouchers.service.VoucherService;
 
+import org.mockito.ArgumentCaptor;
+import software.amazon.awssdk.core.exception.SdkClientException;
+import software.amazon.awssdk.core.sync.RequestBody;
+import software.amazon.awssdk.services.s3.model.ListObjectsV2Request;
+import software.amazon.awssdk.services.s3.model.ListObjectsV2Response;
+import software.amazon.awssdk.services.s3.model.PutObjectRequest;
+import software.amazon.awssdk.services.s3.model.S3Object;
+
+import java.io.ByteArrayOutputStream;
 import java.lang.reflect.Type;
 import java.net.URI;
 import java.net.URLEncoder;
@@ -1447,6 +1456,38 @@ class SalesFlowTest extends PostgresTest {
     }
 
     @Test
+    void portionsAlsoLimitTableOrders() throws Exception {
+        String portions = "[{\"productId\":6,\"estimatedPortions\":%d}]";
+        call("POST", "/menu-diario/bulk", portions.formatted(3), admin);
+        Response over = call("POST", "/orders/create", order(1, item(SEGUNDO, 2), item(SEGUNDO, 2)), mesero);
+        assertEquals(400, over.status());
+        assertTrue(over.text().contains("Solo quedan 3"), over.text());
+
+        String id = createOrder(1, item(SEGUNDO, 2), item(ENTRADA, 30));
+        assertEquals(400, update(id, item(SEGUNDO, 4), item(ENTRADA, 30)).status());
+        assertEquals(200, update(id, item(SEGUNDO, 3), item(ENTRADA, 40)).status(), "solo cuenta lo que se agrega");
+        assertTrue(call("POST", "/orders/create", order(2, item(SEGUNDO, 1)), mesero).text().contains("Ya no quedan porciones"));
+
+        // Bajar el límite no impide corregir un pedido que ya lo pasó
+        call("POST", "/menu-diario/bulk", portions.formatted(1), admin);
+        assertEquals(200, update(id, item(SEGUNDO, 3), item(BEBIDA, 1)).status());
+        assertEquals(200, update(id, item(SEGUNDO, 2)).status());
+
+        // Dos mesas a la vez no toman la misma porción
+        call("POST", "/menu-diario/bulk", portions.formatted(4), admin);
+        List<Callable<Integer>> calls = IntStream.rangeClosed(2, 7).<Callable<Integer>>mapToObj(table ->
+                () -> call("POST", "/orders/create", order(table, item(SEGUNDO, 1)), mesero).status()).toList();
+        int created = 0;
+        try (var pool = Executors.newFixedThreadPool(6)) {
+            for (var result : pool.invokeAll(calls)) if (result.get() < 300) created++;
+        }
+        assertEquals(2, created);
+
+        call("POST", "/menu-diario/bulk", portions.formatted(0), admin);
+        createOrder(8, item(SEGUNDO, 9));
+    }
+
+    @Test
     void cancellingReturnsWhatWasUsedEvenIfTheRecipeChanged() throws Exception {
         List<java.util.Map<String, Object>> recipe = db.queryForList("SELECT id, quantity FROM product_inventory WHERE product_id = ?", SEGUNDO);
         try {
@@ -1525,6 +1566,112 @@ class SalesFlowTest extends PostgresTest {
         assertEquals(id, again.body().get("id").asLong());
         assertEquals(6.0, again.body().get("price").asDouble());
         assertEquals(7.0, db.queryForObject("SELECT i.quantity FROM inventory i JOIN product_inventory pi ON pi.inventory_id = i.id WHERE pi.product_id = ?", Double.class, id));
+    }
+
+    @Test
+    void renamingADrinkRenamesItsStockAndFreesTheOldName() throws Exception {
+        long drinks = db.queryForObject("SELECT product_type_id FROM product WHERE id = ?", Long.class, BEBIDA);
+        long dishes = db.queryForObject("SELECT product_type_id FROM product WHERE id = ?", Long.class, SEGUNDO);
+        String name = "Maracuyá " + UUID.randomUUID(), renamed = "Jugo " + UUID.randomUUID();
+        String body = "{\"name\":\"%s\",\"description\":\"\",\"price\":4,\"productTypeId\":%d,\"initialQuantity\":5}";
+        long id = call("POST", "/products", body.formatted(name, drinks), admin).body().get("id").asLong();
+        long stock = db.queryForObject("SELECT inventory_id FROM product WHERE id = ?", Long.class, id);
+
+        Response updated = call("PUT", "/products/" + id, body.formatted("  " + renamed + " ", drinks), admin);
+        assertEquals(200, updated.status(), updated.text());
+        assertEquals(renamed, updated.body().get("name").asString());
+        assertEquals(renamed, db.queryForObject("SELECT name FROM inventory WHERE id = ?", String.class, stock));
+        assertEquals(5.0, quantity(stock));
+
+        Response reused = call("POST", "/products", body.formatted(name, drinks), admin);
+        assertEquals(200, reused.status(), reused.text());
+
+        String ingredient = db.queryForObject("SELECT name FROM inventory WHERE type = 'INGREDIENT' LIMIT 1", String.class);
+        assertEquals(409, call("PUT", "/products/" + id, body.formatted(ingredient, drinks), admin).status());
+        assertEquals(renamed, db.queryForObject("SELECT name FROM product WHERE id = ?", String.class, id));
+
+        // Al pasar a plato con otro nombre, su stock no queda suelto
+        assertEquals(200, call("PUT", "/products/" + id, body.formatted(renamed + " 2", dishes), admin).status());
+        assertEquals(0, db.queryForObject("SELECT COUNT(*) FROM inventory WHERE id = ?", Integer.class, stock));
+    }
+
+    @Test
+    void aDishMarkedWithoutRecipeSellsFreelyAndKeepsItsRecipe() throws Exception {
+        long dishes = db.queryForObject("SELECT product_type_id FROM product WHERE id = ?", Long.class, SEGUNDO);
+        long drinks = db.queryForObject("SELECT product_type_id FROM product WHERE id = ?", Long.class, BEBIDA);
+        var ingredient = db.queryForMap("SELECT id, unit_of_measure FROM inventory WHERE type = 'INGREDIENT' ORDER BY id LIMIT 1");
+        long stock = ((Number) ingredient.get("id")).longValue();
+        db.update("UPDATE inventory SET quantity = 1 WHERE id = ?", stock);
+        String recipe = ",\"recipe\":[{\"inventoryId\":" + stock + ",\"quantity\":1,\"unitOfMeasure\":\"" + ingredient.get("unit_of_measure") + "\"}]";
+        String body = "{\"name\":\"Plato " + UUID.randomUUID() + "\",\"description\":\"\",\"price\":9,\"productTypeId\":%d%s}";
+
+        Response created = call("POST", "/products", body.formatted(dishes, recipe), admin);
+        assertFalse(created.body().get("withoutRecipe").asBoolean());
+        int id = created.body().get("id").asInt();
+        String path = "/products/" + id;
+        assertEquals(400, call("POST", "/orders/create", order(1, item(id, 2)), mesero).status());
+
+        Response marked = call("PUT", path, body.formatted(dishes, recipe + ",\"withoutRecipe\":true"), admin);
+        assertTrue(marked.body().get("withoutRecipe").asBoolean(), marked.text());
+        String order = createOrder(1, item(id, 5));
+        assertEquals(1.0, quantity(stock));
+        assertEquals(200, cancel(order, cajero).status());
+        assertEquals(1.0, quantity(stock));
+        assertEquals(1, call("GET", "/product-inventory/recipe/" + id, null, admin).body().size());
+
+        // Sin el dato (pantalla anterior) queda como estaba; al desmarcarlo vuelve a controlar los insumos
+        assertTrue(call("PUT", path, body.formatted(dishes, ""), admin).body().get("withoutRecipe").asBoolean());
+        assertEquals(200, call("PUT", path, body.formatted(dishes, ",\"withoutRecipe\":false"), admin).status());
+        assertEquals(400, call("POST", "/orders/create", order(1, item(id, 2)), mesero).status());
+        createOrder(1, item(id, 1));
+        assertEquals(0.0, quantity(stock));
+
+        // Una bebida siempre controla su stock
+        Response drink = call("PUT", path, body.formatted(drinks, ",\"withoutRecipe\":true,\"initialQuantity\":1"), admin);
+        assertFalse(drink.body().get("withoutRecipe").asBoolean(), drink.text());
+    }
+
+    @Test
+    void theKitchenUploadsProductPhotosAndTheSyncKeepsThem() throws Exception {
+        byte[] jpeg = {(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, 1, 2, 3};
+        try {
+            Response uploaded = uploadPhoto(SEGUNDO, jpeg, cocinero);
+            assertEquals(200, uploaded.status(), uploaded.text());
+            var sent = ArgumentCaptor.forClass(PutObjectRequest.class);
+            verify(s3Client).putObject(sent.capture(), any(RequestBody.class));
+            String key = sent.getValue().key();
+            assertTrue(key.startsWith("products/uploads/" + SEGUNDO + "-") && key.endsWith(".jpeg"), key);
+            assertEquals("image/jpeg", sent.getValue().contentType());
+            assertTrue(uploaded.body().get("imageUrl").asString().contains(key), uploaded.text());
+
+            when(s3Client.listObjectsV2(any(ListObjectsV2Request.class))).thenReturn(ListObjectsV2Response.builder()
+                    .contents(S3Object.builder().key("products/lomito-saltado.webp").build()).isTruncated(false).build());
+            assertEquals(200, call("POST", "/products/sync-images", null, admin).status());
+            assertTrue(call("GET", "/products/" + SEGUNDO, null, mesero).body().get("imageUrl").asString().contains(key));
+
+            assertEquals(403, uploadPhoto(SEGUNDO, jpeg, mesero).status());
+            assertEquals(400, uploadPhoto(SEGUNDO, "<svg/>".getBytes(), admin).status());
+            assertEquals(404, uploadPhoto(999999, jpeg, admin).status());
+            verify(s3Client, times(1)).putObject(any(PutObjectRequest.class), any(RequestBody.class));
+
+            when(s3Client.putObject(any(PutObjectRequest.class), any(RequestBody.class)))
+                    .thenThrow(SdkClientException.create("sin red"));
+            assertTrue(uploadPhoto(SEGUNDO, jpeg, admin).text().contains("No se pudo guardar la foto"));
+            assertTrue(call("GET", "/products/" + SEGUNDO, null, mesero).body().get("imageUrl").asString().contains(key));
+        } finally {
+            db.update("UPDATE product SET image_url = NULL WHERE id = ?", SEGUNDO);
+        }
+    }
+
+    private Response uploadPhoto(int productId, byte[] content, String token) throws Exception {
+        var body = new ByteArrayOutputStream();
+        body.writeBytes("--limite\r\nContent-Disposition: form-data; name=\"file\"; filename=\"foto.jpg\"\r\n\r\n".getBytes());
+        body.writeBytes(content);
+        body.writeBytes("\r\n--limite--\r\n".getBytes());
+        var response = http.send(HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/api/products/" + productId + "/image"))
+                .header("Content-Type", "multipart/form-data; boundary=limite").header("Authorization", "Bearer " + token)
+                .POST(HttpRequest.BodyPublishers.ofByteArray(body.toByteArray())).build(), HttpResponse.BodyHandlers.ofString());
+        return new Response(response.statusCode(), response.body(), json.readTree(response.body()));
     }
 
     @Test

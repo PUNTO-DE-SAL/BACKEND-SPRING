@@ -113,6 +113,7 @@ public class ProductMapper {
                 .active(product.getActive())
                 .available(product.getAvailable())
                 .imageUrl(buildImageUrl(product))
+                .withoutRecipe(product.getWithoutRecipe())
                 .stock(stock)
                 .minStock(minStock)
                 .build();

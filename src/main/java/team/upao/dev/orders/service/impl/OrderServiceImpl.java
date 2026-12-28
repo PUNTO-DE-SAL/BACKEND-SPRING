@@ -35,6 +35,7 @@ import team.upao.dev.employees.service.EmployeeService;
 import team.upao.dev.exceptions.ResourceNotFoundException;
 import team.upao.dev.inventory.service.ProductInventoryService;
 import team.upao.dev.inventory.service.StockLedger;
+import team.upao.dev.menu.service.MenuDiarioService;
 import team.upao.dev.orders.dto.ChangeOrderStatusDto;
 import team.upao.dev.orders.dto.OrderRequestDto;
 import team.upao.dev.orders.dto.OrderResponseDto;
@@ -70,6 +71,7 @@ public class OrderServiceImpl implements OrderService {
 
     private final ProductInventoryService productInventoryService;
     private final StockLedger stockLedger;
+    private final MenuDiarioService menuDiarioService;
     private final SimpMessagingTemplate messagingTemplate;
 
     private static final int COMMENT_LENGTH = 200;
@@ -125,6 +127,16 @@ public class OrderServiceImpl implements OrderService {
         log.info("Validación de stock completada exitosamente");
     }
 
+    /** Solo lo que se agrega: lo ya pedido tiene sus porciones, del día en que se abrió el pedido. */
+    private void requirePortionsForAdded(OrderModel order, Map<Long, Integer> before, Map<Long, Integer> after) {
+        Map<Long, Integer> added = new HashMap<>();
+        after.forEach((productId, quantity) -> {
+            int difference = quantity - before.getOrDefault(productId, 0);
+            if (difference > 0) added.put(productId, difference);
+        });
+        menuDiarioService.requirePortions(added, order.getCreatedAt().atZone(BusinessTime.ZONE).toLocalDate());
+    }
+
     /** La pantalla puede estar desactualizada y ofrecer un producto que ya se retiró. */
     private static void requireOnSale(ProductModel product) {
         if (!Boolean.TRUE.equals(product.getActive()) || !Boolean.TRUE.equals(product.getAvailable())) {
@@ -146,6 +158,9 @@ public class OrderServiceImpl implements OrderService {
 
         // Validar stock ANTES de crear la orden
         validateStockForOrder(order.getProductOrders());
+        Map<Long, Integer> units = new HashMap<>();
+        order.getProductOrders().forEach(line -> units.merge(line.getProductId(), line.getQuantity(), Integer::sum));
+        menuDiarioService.requirePortions(units, BusinessTime.today());
 
         OrderModel orderModel = orderMapper.toModel(order);
         orderModel.setTable(table);
@@ -435,6 +450,7 @@ public class OrderServiceImpl implements OrderService {
         order.getProductOrders().forEach(po -> newQuantities.merge(po.getProductId(), po.getQuantity(), Integer::sum));
 
         validateStockForOrderUpdate(previousQuantities, newQuantities);
+        requirePortionsForAdded(orderModel, previousQuantities, newQuantities);
 
         List<ProductOrderModel> existing = orderModel.getProductOrders();
         Set<Long> seen = new HashSet<>();

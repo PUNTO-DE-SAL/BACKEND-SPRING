@@ -19,7 +19,7 @@ public interface IMenuDiarioItemRepository extends JpaRepository<MenuDiarioItemM
     @Query("SELECT m FROM MenuDiarioItemModel m JOIN FETCH m.product p LEFT JOIN FETCH p.productType WHERE m.product.id = :productId AND m.date = :date")
     Optional<MenuDiarioItemModel> findByProductIdAndDate(@Param("productId") Long productId, @Param("date") LocalDate date);
 
-    /** Bloquea la fila: dos separaciones a la vez no toman las mismas porciones. */
+    /** Bloquea la fila: dos pedidos o separaciones a la vez no toman las mismas porciones. */
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("SELECT m FROM MenuDiarioItemModel m WHERE m.product.id = :productId AND m.date = :date")
     Optional<MenuDiarioItemModel> findForUpdate(@Param("productId") Long productId, @Param("date") LocalDate date);

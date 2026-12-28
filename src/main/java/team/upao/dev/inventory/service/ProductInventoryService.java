@@ -25,6 +25,9 @@ public interface ProductInventoryService {
      * Obtener receta completa de un producto (todos sus ingredientes)
      */
     List<ProductInventoryResponseDto> getRecipeByProductId(Long productId);
+
+    /** Lo que descuenta cada venta; vacío si el producto está marcado sin receta. */
+    List<ProductInventoryResponseDto> getDeductibleByProductId(Long productId);
     
     /**
      * Obtener detalle de una relación específica
