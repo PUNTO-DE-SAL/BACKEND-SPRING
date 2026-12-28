@@ -118,6 +118,11 @@ public class ProductInventoryServiceImpl implements ProductInventoryService {
     }
 
     @Override
+    public List<ProductInventoryResponseDto> getDeductibleByProductId(Long productId) {
+        return productInventoryMapper.toDto(productInventoryRepository.findDeductibleByProductId(productId));
+    }
+
+    @Override
     public List<ProductInventoryResponseDto> getAllProductInventories() {
         log.info("Obteniendo todas las relaciones producto-inventario");
         List<ProductInventoryModel> models = productInventoryRepository.findAll();
@@ -239,7 +244,7 @@ public class ProductInventoryServiceImpl implements ProductInventoryService {
             validationService.validateQuantity(quantityToSell);
             
             // Obtener receta
-            List<ProductInventoryModel> recipe = productInventoryRepository.findByProductId(productId);
+            List<ProductInventoryModel> recipe = productInventoryRepository.findDeductibleByProductId(productId);
             
             if (recipe.isEmpty()) {
                 // Si no tiene receta, se asume que se puede vender sin control de stock
@@ -307,7 +312,7 @@ public class ProductInventoryServiceImpl implements ProductInventoryService {
         try {
             validationService.validateQuantity(quantityToSell);
             
-            List<ProductInventoryModel> recipe = productInventoryRepository.findByProductId(productId);
+            List<ProductInventoryModel> recipe = productInventoryRepository.findDeductibleByProductId(productId);
             
             if (recipe.isEmpty()) {
                 return null; // Sin receta, se permite

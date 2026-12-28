@@ -43,6 +43,11 @@ public class ProductModel {
         @Builder.Default
         private Boolean available = true;
 
+        /** Se vende sin descontar insumos; su receta se conserva para cuando se desmarque. Solo platos. */
+        @Column(nullable = false)
+        @Builder.Default
+        private Boolean withoutRecipe = false;
+
         @Column
         private String imageUrl;
 

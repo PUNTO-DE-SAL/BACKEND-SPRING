@@ -15,6 +15,8 @@ public interface S3Service {
 
     void uploadFile(MultipartFile file) throws IOException;
 
+    void upload(String key, byte[] content, String contentType);
+
     byte[] downloadFile(String fileName);
 
     String generatePresignedUrl(String bucketName, String fileName, Duration expiration);
