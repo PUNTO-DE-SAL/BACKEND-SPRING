@@ -4,6 +4,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.multipart.MultipartFile;
 import team.upao.dev.common.controller.BaseController;
 import team.upao.dev.common.dto.PaginationRequestDto;
 import team.upao.dev.common.dto.PaginationResponseDto;
@@ -12,6 +13,7 @@ import team.upao.dev.products.dto.ProductRequestDto;
 import team.upao.dev.products.dto.ProductResponseDto;
 import team.upao.dev.products.service.ProductService;
 
+import java.io.IOException;
 import java.util.List;
 import java.util.Map;
 
@@ -46,6 +48,12 @@ public class ProductController extends BaseController<ProductRequestDto, Product
     public ResponseEntity<PaginationResponseDto<ProductResponseDto>> findAllByProductTypeId(
             @PathVariable Long productTypeId, @ModelAttribute PaginationRequestDto requestDto) {
         return ResponseEntity.ok(productService.findAllByProductTypeId(productTypeId, requestDto));
+    }
+
+    @PostMapping("/{id}/image")
+    public ResponseEntity<ProductResponseDto> updateImage(@PathVariable Long id, @RequestParam("file") MultipartFile file)
+            throws IOException {
+        return ResponseEntity.ok(productService.updateImage(id, file.getBytes()));
     }
 
     /**

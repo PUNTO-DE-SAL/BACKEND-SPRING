@@ -51,7 +51,7 @@ public class StockLedger {
     }
 
     private void take(Change change, int units, Map<Long, BigDecimal> net) {
-        for (ProductInventoryResponseDto ingredient : productInventoryService.getRecipeByProductId(change.productId())) {
+        for (ProductInventoryResponseDto ingredient : productInventoryService.getDeductibleByProductId(change.productId())) {
             UnitOfMeasure unit = inventoryService.findModelById(ingredient.getInventoryId()).getUnitOfMeasure();
             BigDecimal quantity = convert(ingredient.getQuantity().multiply(BigDecimal.valueOf(units)),
                     ingredient.getUnitOfMeasure(), unit);

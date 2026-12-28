@@ -60,6 +60,7 @@ public class SecurityConfig {
                                 .requestMatchers(HttpMethod.POST, "/products/sync-images")
                                     .hasAnyRole("GERENTE", "ADMINISTRADOR")
                                 .requestMatchers(HttpMethod.POST, "/products").hasAnyRole(PRODUCT_EDITORS)
+                                .requestMatchers(HttpMethod.POST, "/products/*/image").hasAnyRole(PRODUCT_EDITORS)
                                 .requestMatchers(HttpMethod.PUT, "/products/*").hasAnyRole(PRODUCT_EDITORS)
                                 .requestMatchers(HttpMethod.PATCH, "/products/partial/*").hasAnyRole(PRODUCT_EDITORS)
                                 .requestMatchers(HttpMethod.DELETE, "/products/*").hasAnyRole(PRODUCT_EDITORS)

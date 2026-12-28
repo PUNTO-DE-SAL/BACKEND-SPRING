@@ -6,6 +6,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import software.amazon.awssdk.services.s3.S3Client;
 import team.upao.dev.integrations.culqi.client.CulqiProvider;
 import team.upao.dev.integrations.factiliza.client.FactilizaClient;
 
@@ -34,6 +35,8 @@ abstract class PostgresTest {
     protected CulqiProvider culqiProvider;
     @MockitoBean
     protected FactilizaClient factilizaClient;
+    @MockitoBean
+    protected S3Client s3Client;
     /** Nubefact simulado por HTTP: así se comprueba también el JSON que se le envía. */
     protected static final MockWebServer NUBEFACT = new MockWebServer();
 

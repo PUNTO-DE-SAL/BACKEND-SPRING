@@ -21,6 +21,7 @@ public class ProductResponseDto {
     private Boolean active;
     private Boolean available;
     private String imageUrl;
+    private Boolean withoutRecipe;
 
     /**
      * Stock actual para bebidas y descartables (via FK inventory_id).

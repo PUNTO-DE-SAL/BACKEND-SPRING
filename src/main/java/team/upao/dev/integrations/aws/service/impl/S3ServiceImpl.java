@@ -70,6 +70,12 @@ public class S3ServiceImpl implements S3Service {
     }
 
     @Override
+    public void upload(String key, byte[] content, String contentType) {
+        s3Client.putObject(PutObjectRequest.builder().bucket(bucketName).key(key).contentType(contentType).build(),
+                RequestBody.fromBytes(content));
+    }
+
+    @Override
     public byte[] downloadFile(String fileName) {
         GetObjectRequest getObjectRequest = GetObjectRequest.builder()
                 .bucket(bucketName)

@@ -5,6 +5,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -18,6 +19,7 @@ import lombok.extern.slf4j.Slf4j;
 import team.upao.dev.common.dto.PaginationRequestDto;
 import team.upao.dev.common.dto.PaginationResponseDto;
 import team.upao.dev.common.utils.AfterCommit;
+import team.upao.dev.common.utils.ImageFormat;
 import team.upao.dev.common.utils.PaginationUtils;
 import team.upao.dev.exceptions.DuplicateResourceException;
 import team.upao.dev.exceptions.ResourceNotFoundException;
@@ -46,11 +48,16 @@ import team.upao.dev.inventory.repository.IInventoryRepository;
 import team.upao.dev.websocket.dto.WsProductEvent;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
+import software.amazon.awssdk.core.exception.SdkException;
 
 @Service
 @Slf4j
 @RequiredArgsConstructor
 public class ProductServiceImpl implements ProductService {
+    /** Fotos subidas desde el sistema; las demás se llaman como su producto y las asigna {@link #syncImagesFromS3()}. */
+    private static final String UPLOADS_PREFIX = "products/uploads/";
+    private static final int MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+
     private final IProductRepository productRepository;
     private final ProductTypeService productTypeService;
     private final ProductMapper productMapper;
@@ -147,6 +154,7 @@ public class ProductServiceImpl implements ProductService {
         ProductTypeModel productType = productTypeService.findModelById(product.getProductTypeId());
 
         productModel.setProductType(productType);
+        productModel.setWithoutRecipe(Boolean.TRUE.equals(product.getWithoutRecipe()) && !hasOwnStock(productType));
 
         productRepository.save(productModel);
         publishChange("PRODUCT_CHANGED", productModel);
@@ -208,6 +216,10 @@ public class ProductServiceImpl implements ProductService {
         return productMapper.toDto(productModel);
     }
 
+    private static boolean hasOwnStock(ProductTypeModel type) {
+        return List.of("BEBIDAS", "DESCARTABLES").contains(type.getName().toUpperCase());
+    }
+
     private void requireFreeName(String name, Long id) {
         if (productRepository.existsByNameIgnoreCaseAndActiveTrueAndIdNot(name, id)) {
             throw new DuplicateResourceException("Ya existe un producto llamado " + name);
@@ -228,6 +240,7 @@ public class ProductServiceImpl implements ProductService {
         log.info("Se recupera el producto eliminado {}", id);
         product.setActive(true);
         product.setAvailable(product.getAvailable() == null || product.getAvailable());
+        product.setWithoutRecipe(Boolean.TRUE.equals(product.getWithoutRecipe()));
         if (product.getRecipe() == null) product.setRecipe(List.of());
         update(id, product);
 
@@ -299,6 +312,9 @@ public class ProductServiceImpl implements ProductService {
             productExisting.setProductType(newProductType);
             log.info("Category changed from {} to {} for product {}", oldTypeName, newTypeName, id);
         }
+
+        if (product.getWithoutRecipe() != null) productExisting.setWithoutRecipe(product.getWithoutRecipe());
+        if (hasOwnStock(productExisting.getProductType())) productExisting.setWithoutRecipe(false);
 
         productRepository.save(productExisting);
         
@@ -562,6 +578,35 @@ public class ProductServiceImpl implements ProductService {
 
     /** Sin transacción: no retiene una conexión de la base mientras responde S3. */
     @Override
+    public ProductResponseDto updateImage(Long id, byte[] image) {
+        ProductModel product = findModelById(id);
+        if (image.length > MAX_IMAGE_BYTES) {
+            throw new IllegalArgumentException("La foto no puede pesar más de 5 MB");
+        }
+        ImageFormat format = ImageFormat.detect(image)
+                .orElseThrow(() -> new IllegalArgumentException("La foto debe ser una imagen PNG, JPG o WEBP"));
+
+        // Un nombre nuevo cada vez: con el mismo, los navegadores seguirían mostrando la foto anterior
+        String key = UPLOADS_PREFIX + id + "-" + UUID.randomUUID() + "." + format.subtype();
+        try {
+            s3Service.upload(key, image, format.mimeType());
+        } catch (SdkException e) {
+            log.error("No se pudo guardar la foto del producto {} en S3", id, e);
+            throw new IllegalStateException("No se pudo guardar la foto. Inténtalo de nuevo");
+        }
+        String imageUrl = imageUrl(key);
+        productRepository.updateImageUrlById(id, imageUrl);
+        product.setImageUrl(imageUrl);
+        publishChange("PRODUCT_CHANGED", product);
+        return productMapper.toDto(product);
+    }
+
+    private String imageUrl(String key) {
+        return String.format("https://%s.s3.%s.amazonaws.com/%s", bucketName, region, key);
+    }
+
+    /** Sin transacción: no retiene una conexión de la base mientras responde S3. */
+    @Override
     public int syncImagesFromS3() {
         log.info("Iniciando sincronización de imágenes de productos con S3...");
 
@@ -581,13 +626,14 @@ public class ProductServiceImpl implements ProductService {
         int updated = 0;
 
         for (ProductModel product : products) {
+            // La foto que alguien subió manda sobre la que coincide por nombre
+            if (product.getImageUrl() != null && product.getImageUrl().contains(UPLOADS_PREFIX)) continue;
+
             String slug = slugify(product.getName());
             String expectedFileName = slug + ".webp";
 
             if (s3FileNames.contains(expectedFileName)) {
-                String newImageUrl = String.format(
-                        "https://%s.s3.%s.amazonaws.com/products/%s",
-                        bucketName, region, expectedFileName);
+                String newImageUrl = imageUrl("products/" + expectedFileName);
 
                 if (!newImageUrl.equals(product.getImageUrl())) {
                     productRepository.updateImageUrlById(product.getId(), newImageUrl);

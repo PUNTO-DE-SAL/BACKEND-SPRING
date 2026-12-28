@@ -13,6 +13,10 @@ import java.util.Optional;
 public interface IProductInventoryRepository extends JpaRepository<ProductInventoryModel, Long> {
   
 List<ProductInventoryModel> findByProductId(Long productId);
+
+/** Lo que se descuenta al vender: nada si el producto está marcado sin receta, aunque la conserve. */
+@Query("SELECT pi FROM ProductInventoryModel pi WHERE pi.product.id = :productId AND pi.product.withoutRecipe = false")
+List<ProductInventoryModel> findDeductibleByProductId(@Param("productId") Long productId);
 boolean existsByInventoryId(Long inventoryId);
 boolean existsByProductIdAndInventoryId(Long productId, Long inventoryId);
 //Se supone q hace un join con la tabla product para conseguir su nombre

@@ -34,6 +34,9 @@ public class ProductRequestDto {
 
     private Boolean available;
 
+    /** Solo platos: se vende sin descontar insumos. Al editar, si no se envía queda como estaba. */
+    private Boolean withoutRecipe;
+
     // Para platos (ENTRADAS, SEGUNDOS, CARTA) - lista de ingredientes
     private java.util.List<RecipeItemDto> recipe;
     

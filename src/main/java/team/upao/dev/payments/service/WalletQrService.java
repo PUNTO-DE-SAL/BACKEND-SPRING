@@ -5,6 +5,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import team.upao.dev.common.utils.ImageFormat;
 import team.upao.dev.payments.dto.WalletQrDto;
 import team.upao.dev.payments.enums.PaymentType;
 import team.upao.dev.payments.model.WalletQrModel;
@@ -66,18 +67,6 @@ public class WalletQrService {
         } catch (IllegalArgumentException e) {
             return false;
         }
-        return switch (format) {
-            case "png" -> hasBytes(bytes, 0, 0x89, 'P', 'N', 'G');
-            case "jpeg" -> hasBytes(bytes, 0, 0xFF, 0xD8, 0xFF);
-            default -> hasBytes(bytes, 0, 'R', 'I', 'F', 'F') && hasBytes(bytes, 8, 'W', 'E', 'B', 'P');
-        };
-    }
-
-    private static boolean hasBytes(byte[] bytes, int offset, int... expected) {
-        if (bytes.length < offset + expected.length) return false;
-        for (int i = 0; i < expected.length; i++) {
-            if ((bytes[offset + i] & 0xFF) != expected[i]) return false;
-        }
-        return true;
+        return ImageFormat.detect(bytes).filter(found -> found.subtype().equals(format)).isPresent();
     }
 }
