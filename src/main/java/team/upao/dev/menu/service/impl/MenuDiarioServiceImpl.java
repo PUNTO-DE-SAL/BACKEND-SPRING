@@ -14,6 +14,7 @@ import team.upao.dev.menu.repository.IMenuDiarioItemRepository;
 import team.upao.dev.menu.service.MenuDiarioService;
 import team.upao.dev.products.model.ProductModel;
 import team.upao.dev.products.service.ProductService;
+import team.upao.dev.websocket.SoldOutNotifier;
 
 import java.time.LocalDate;
 import java.util.HashMap;
@@ -30,6 +31,7 @@ public class MenuDiarioServiceImpl implements MenuDiarioService {
     private final IMenuDiarioItemRepository menuDiarioItemRepository;
     private final ProductService productService;
     private final MenuDiarioMapper mapper;
+    private final SoldOutNotifier soldOutNotifier;
 
     @Override
     @Transactional
@@ -55,6 +57,7 @@ public class MenuDiarioServiceImpl implements MenuDiarioService {
             return menuDiarioItemRepository.save(model);
         }).toList();
 
+        soldOutNotifier.changed();
         log.info("Menú diario actualizado: {} productos para {}", saved.size(), today);
         return mapper.toDto(saved, usedPortions(today));
     }
@@ -84,6 +87,7 @@ public class MenuDiarioServiceImpl implements MenuDiarioService {
         }
 
         model.setEstimatedPortions(estimatedPortions);
+        soldOutNotifier.changed();
         return mapper.toDto(menuDiarioItemRepository.save(model), used);
     }
 
@@ -92,6 +96,7 @@ public class MenuDiarioServiceImpl implements MenuDiarioService {
     public String remove(Long id) {
         MenuDiarioItemModel model = findModelById(id);
         menuDiarioItemRepository.delete(model);
+        soldOutNotifier.changed();
         return "Producto retirado del menú diario";
     }
 
