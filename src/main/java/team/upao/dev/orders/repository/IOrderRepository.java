@@ -24,9 +24,11 @@ public interface IOrderRepository extends JpaRepository<OrderModel, UUID> {
             SELECT o FROM OrderModel o LEFT JOIN o.table t
             WHERE o.orderStatus IN :statuses
               AND (:tableNumber = '' OR t.number = :tableNumber)
+              AND (:takeaway = FALSE OR (t.id IS NULL AND o.separacion IS NULL))
               AND o.createdAt >= :start AND o.createdAt < :end
             """)
     Page<OrderModel> search(@Param("statuses") List<OrderStatus> statuses, @Param("tableNumber") String tableNumber,
+                            @Param("takeaway") boolean takeaway,
                             @Param("start") Instant start, @Param("end") Instant end, Pageable pageable);
     Page<OrderModel> findAllByOrderStatusIn(Pageable pageable, List<OrderStatus> orderStatuses);
     Page<OrderModel> findAllByTableIdInAndOrderStatusIn(Pageable pageable, List<Long> tableIds, List<OrderStatus> orderStatuses);
@@ -34,6 +36,13 @@ public interface IOrderRepository extends JpaRepository<OrderModel, UUID> {
     Page<OrderModel> findAllByTableNumberAndOrderStatusNotIn(Pageable pageable, String number, List<OrderStatus> excluded);
     boolean existsByTableId(Long tableId);
     boolean existsByTableIdAndOrderStatusIn(Long tableId, List<OrderStatus> orderStatuses);
+    /** Pedidos para llevar a ese nombre, sin distinguir mayúsculas. */
+    @Query("""
+            SELECT o.id FROM OrderModel o
+            WHERE o.table IS NULL AND o.separacion IS NULL AND LOWER(o.customerName) = LOWER(:name)
+              AND o.orderStatus IN :statuses
+            """)
+    List<UUID> findTakeawayIds(@Param("name") String name, @Param("statuses") List<OrderStatus> statuses);
     boolean existsByTableIdAndIdNotAndOrderStatusIn(Long tableId, UUID id, List<OrderStatus> orderStatuses);
 
     @Query("""
