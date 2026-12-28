@@ -70,13 +70,14 @@ public class BillingSettings {
         if (problem != null) throw new IllegalStateException(problem);
     }
 
+    /** Nulo si no está configurado: así no se puede emitir. */
     public IgvPlan igvPlan() {
-        return igvPlan == null ? IgvPlan.GENERAL : igvPlan;
+        return igvPlan;
     }
 
-    /** Tasa de hoy, en porcentaje; 0 si se vende sin IGV. */
+    /** Tasa de hoy, en porcentaje; 0 si se vende sin IGV o no está configurado. */
     public BigDecimal igvRate() {
-        return igvPlan().rateOn(BusinessTime.today());
+        return igvPlan == null ? BigDecimal.ZERO.setScale(2) : igvPlan.rateOn(BusinessTime.today());
     }
 
     public String series(VoucherType type) {

@@ -39,9 +39,10 @@ public class OrderController {
     public ResponseEntity<PaginationResponseDto<OrderResponseDto>> findAll(@ModelAttribute @Valid PaginationRequestDto requestDto,
                                                                            @RequestParam(required = false) List<OrderStatus> status,
                                                                            @RequestParam(defaultValue = "") String tableNumber,
+                                                                           @RequestParam(defaultValue = "false") boolean takeaway,
                                                                            @RequestParam(required = false) LocalDate from,
                                                                            @RequestParam(required = false) LocalDate to) {
-        return ResponseEntity.ok(orderService.findAll(requestDto, status, tableNumber, from, to));
+        return ResponseEntity.ok(orderService.findAll(requestDto, status, tableNumber, takeaway, from, to));
     }
 
     @PostMapping("/filter-array-status")

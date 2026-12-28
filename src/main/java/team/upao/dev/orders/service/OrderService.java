@@ -22,7 +22,7 @@ public interface OrderService {
     OrderResponseDto serveProductOrder(ServeProductOrderRequestDto request);
 
     // Read
-    PaginationResponseDto<OrderResponseDto> findAll(PaginationRequestDto requestDto, List<OrderStatus> statuses, String tableNumber, LocalDate from, LocalDate to);
+    PaginationResponseDto<OrderResponseDto> findAll(PaginationRequestDto requestDto, List<OrderStatus> statuses, String tableNumber, boolean takeaway, LocalDate from, LocalDate to);
     PaginationResponseDto<OrderResponseDto> findAllByArrayStatus(PaginationRequestDto requestDto, List<OrderStatus> status);
     PaginationResponseDto<OrderResponseDto> findAllByTablesAndStatus(PaginationRequestDto requestDto, List<Long> tableIds, List<OrderStatus> status);
     OrderResponseDto findById(UUID id);
